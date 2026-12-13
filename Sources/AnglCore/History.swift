@@ -18,6 +18,15 @@ public struct HistoryItem: Codable, Sendable, Equatable {
 
 public enum RecoveryReason: String, Codable, Sendable { case closed, archived }
 
+/// The fields displayed by History and the palette. The session payload stays in
+/// SQLite until the user actually restores a tab.
+public struct RecoverySummary: Codable, Sendable, Equatable, Identifiable {
+    public let id: UUID
+    public let title: String
+    public let url: String
+    public let createdAt: Date
+}
+
 /// A tab removed from a tree but retained for recovery.
 public struct RecoveryRecord: Codable, Sendable, Equatable, Identifiable {
     public var id: UUID
@@ -54,7 +63,7 @@ public final class HistoryStore: @unchecked Sendable {
             throw NSError(domain: "History", code: 1, userInfo: [NSLocalizedDescriptionKey: message])
         }
         db = connection
-        let sql = "PRAGMA journal_mode=WAL; PRAGMA journal_size_limit=1048576; CREATE TABLE IF NOT EXISTS visits (url TEXT PRIMARY KEY, title TEXT, last_visit REAL, visit_count INTEGER, typed_count INTEGER); CREATE INDEX IF NOT EXISTS visits_last_visit ON visits(last_visit); CREATE TABLE IF NOT EXISTS recovery (id TEXT PRIMARY KEY, reason TEXT NOT NULL, created_at REAL NOT NULL, url TEXT NOT NULL, title TEXT NOT NULL, payload BLOB NOT NULL)"
+        let sql = "PRAGMA journal_mode=WAL; PRAGMA journal_size_limit=1048576; CREATE TABLE IF NOT EXISTS visits (url TEXT PRIMARY KEY, title TEXT, last_visit REAL, visit_count INTEGER, typed_count INTEGER); CREATE INDEX IF NOT EXISTS visits_last_visit ON visits(last_visit); CREATE TABLE IF NOT EXISTS recovery (id TEXT PRIMARY KEY, reason TEXT NOT NULL, created_at REAL NOT NULL, url TEXT NOT NULL, title TEXT NOT NULL, payload BLOB NOT NULL); CREATE INDEX IF NOT EXISTS recovery_order ON recovery(reason, created_at DESC)"
         guard sqlite3_exec(connection, sql, nil, nil, nil) == SQLITE_OK else {
             let message = String(cString: sqlite3_errmsg(connection))
             sqlite3_close(connection)
@@ -272,20 +281,21 @@ public final class HistoryStore: @unchecked Sendable {
         }
     }
 
-    public func recovery(reason: RecoveryReason, text: String = "", limit: Int = 100, offset: Int = 0) -> [RecoveryRecord] {
+    public func recovery(reason: RecoveryReason, text: String = "", limit: Int = 100, offset: Int = 0) -> [RecoverySummary] {
         queue.sync {
             guard let db else { return [] }
             var statement: OpaquePointer?
-            let sql = #"SELECT payload FROM recovery WHERE reason=? AND (url LIKE ? ESCAPE '\' OR title LIKE ? ESCAPE '\') ORDER BY created_at DESC LIMIT ? OFFSET ?"#
+            let sql = #"SELECT id,title,url,created_at FROM recovery WHERE reason=? AND (url LIKE ? ESCAPE '\' OR title LIKE ? ESCAPE '\') ORDER BY created_at DESC LIMIT ? OFFSET ?"#
             guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else { return [] }
             defer { sqlite3_finalize(statement) }
             let pattern = Self.likeContains(text)
             bind(statement, values: [reason.rawValue, pattern, pattern, max(0, limit), max(0, offset)])
-            var result: [RecoveryRecord] = []
+            var result: [RecoverySummary] = []
             while sqlite3_step(statement) == SQLITE_ROW {
-                guard let bytes = sqlite3_column_blob(statement, 0) else { continue }
-                let data = Data(bytes: bytes, count: Int(sqlite3_column_bytes(statement, 0)))
-                if let record = try? JSONDecoder().decode(RecoveryRecord.self, from: data) { result.append(record) }
+                guard let id = UUID(uuidString: String(cString: sqlite3_column_text(statement, 0))) else { continue }
+                result.append(RecoverySummary(id: id, title: String(cString: sqlite3_column_text(statement, 1)),
+                                              url: String(cString: sqlite3_column_text(statement, 2)),
+                                              createdAt: Date(timeIntervalSince1970: sqlite3_column_double(statement, 3))))
             }
             return result
         }
@@ -305,7 +315,7 @@ public final class HistoryStore: @unchecked Sendable {
         }
     }
 
-    public func latestClosedRecovery() -> RecoveryRecord? { recovery(reason: .closed, limit: 1).first }
+    public func latestClosedRecovery() -> RecoveryRecord? { recovery(reason: .closed, limit: 1).first.flatMap { recovery(id: $0.id) } }
 
     @discardableResult
     public func deleteRecovery(id: UUID) -> Bool {

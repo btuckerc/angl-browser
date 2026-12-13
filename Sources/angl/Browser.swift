@@ -5,6 +5,7 @@ import WebKit
 extension Notification.Name {
     static let anglTheme = Notification.Name("angl.theme")
     static let anglSettings = Notification.Name("angl.settings")
+    static let anglTabAppearance = Notification.Name("angl.tabAppearance")
     static let anglWorkspaces = Notification.Name("angl.workspaces")
     static let anglSites = Notification.Name("angl.sites")
     static let anglDownloads = Notification.Name("angl.downloads")
@@ -28,7 +29,14 @@ final class Browser {
     private(set) var style: Style { didSet { Style.dropTintedSymbols() } }
     private(set) var workspaces: WorkspaceConfig
     private(set) var sites: SiteStore
-    private(set) var bookmarks: BookmarkStore
+    private(set) var bookmarks: BookmarkStore { didSet { cachedFavorites = nil } }
+    private var cachedFavorites: [Bookmark]?
+    var favoriteBookmarks: [Bookmark] {
+        if let cachedFavorites { return cachedFavorites }
+        let result = bookmarks.favorites()
+        cachedFavorites = result
+        return result
+    }
     let history: HistoryStore?
     let snapshots: SnapshotStore
     let web: WebEnvironment
@@ -141,7 +149,7 @@ final class Browser {
     func markSessionDirty() {
         guard pendingSave == nil else { return }
         let t = Timer.scheduledTimer(withTimeInterval: 5, repeats: false) { _ in
-            MainActor.assumeIsolated { Browser.shared.saveSession() }
+            MainActor.assumeIsolated { _ = Browser.shared.saveSession() }
         }
         t.tolerance = 1
         pendingSave = t
@@ -149,10 +157,13 @@ final class Browser {
 
     var sessionState: SessionState { SessionState(windows: windows.map { $0.saved() }) }
 
-    func saveSession() {
+    @discardableResult
+    func saveSession() -> SessionState {
         pendingSave?.invalidate()
         pendingSave = nil
-        try? JSONFile.write(sessionState, to: paths.sessionFile)
+        let state = sessionState
+        try? JSONFile.write(state, to: paths.sessionFile)
+        return state
     }
 
     func restoreSession() -> Bool {
@@ -163,8 +174,8 @@ final class Browser {
         return true
     }
 
-    func takeSnapshot(auto: Bool) -> SnapshotInfo? {
-        let session = sessionState
+    func takeSnapshot(auto: Bool, captured: SessionState? = nil) -> SnapshotInfo? {
+        let session = captured ?? sessionState
         if auto, session == lastSnapshotSession { return nil }
         lastSnapshotSession = session
         let info = try? snapshots.save(Snapshot(date: Date(), auto: auto, workspaces: workspaces, session: session))
@@ -204,9 +215,9 @@ final class Browser {
     }
 
     func willTerminate() {
-        saveSession()
+        let state = saveSession()
         history?.flush()
-        _ = takeSnapshot(auto: true)
+        _ = takeSnapshot(auto: true, captured: state)
     }
 
     // MARK: Config
@@ -218,8 +229,7 @@ final class Browser {
             if t != theme { theme = t; restyle() }
         } catch { problems.append("theme.json: \(error.localizedDescription)") }
         do {
-            let s = try Settings.load(from: paths.settingsFile)
-            if s != settings { settings = s; post(.anglSettings) }
+            applySettings(try Settings.load(from: paths.settingsFile))
         } catch { problems.append("settings.json: \(error.localizedDescription)") }
         self.problems = problems
         if web.reloadUserCSS() { post(.anglUserCSS) }
@@ -239,13 +249,17 @@ final class Browser {
         }
         let drawn = t.resolved(dark: dark)
         let increaseContrast = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
-        let glass: Bool
-        if #available(macOS 26.0, *) {
-            glass = t.window.glass && !increaseContrast && !NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
-        } else {
-            glass = false
-        }
+        let glass = t.window.glass && glassRestriction == nil
         return Style(increaseContrast ? drawn.increasedContrast : drawn, glass: glass)
+    }
+
+    /// The appearance page explains why the saved preference may currently be inactive.
+    static var glassRestriction: String? {
+        guard #available(macOS 26.0, *) else { return "Liquid Glass requires macOS 26 or later." }
+        let workspace = NSWorkspace.shared
+        if workspace.accessibilityDisplayShouldIncreaseContrast { return "Increase Contrast is keeping surfaces solid." }
+        if workspace.accessibilityDisplayShouldReduceTransparency { return "Reduce Transparency is keeping surfaces solid." }
+        return nil
     }
 
     private func restyle() {
@@ -283,7 +297,21 @@ final class Browser {
     /// Write one settings value (dot path) into the user's partial settings.json.
     func setSetting(path: String, value: Any?) throws {
         let s = try writeLayered(file: paths.settingsFile, path: path, value: value) { try JSONFile.layered(Settings(), user: $0, atomic: Settings.atomicPaths) }
-        if s != settings { settings = s; post(.anglSettings) }
+        applySettings(s)
+    }
+
+    /// Changing a sidebar preference needn't rebuild content policies for every loaded page.
+    private func applySettings(_ next: Settings) {
+        guard next != settings else { return }
+        var visualOnly = settings
+        visualOnly.tabs.siteIcons = next.tabs.siteIcons
+        visualOnly.tabs.hoverPreviews = next.tabs.hoverPreviews
+        visualOnly.tabs.hideNotificationCounts = next.tabs.hideNotificationCounts
+        if settings.tabs.siteIcons == .favicons, next.tabs.siteIcons != .favicons {
+            Favicons.cancelPending()
+        }
+        settings = next
+        post(visualOnly == next ? .anglTabAppearance : .anglSettings)
     }
 
     /// Write one theme token (dot path) into the user's partial theme.json.

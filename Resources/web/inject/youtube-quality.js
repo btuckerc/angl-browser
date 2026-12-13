@@ -7,18 +7,50 @@
   const want = '__ANGL_YT_QUALITY__';
   const order = ['tiny', 'small', 'medium', 'large', 'hd720', 'hd1080', 'hd1440', 'hd2160', 'hd2880', 'highres'];
   const cap = order.indexOf(want);
+  if (cap < 0) return;
   let done = '';
+  const inAd = player => player.classList?.contains('ad-showing') || player.classList?.contains('ad-interrupting');
   const apply = (e) => {
+    if (e.target.localName !== 'video') return;
     const player = document.getElementById('movie_player');
-    if (cap < 0 || !player || !player.contains(e.target) || typeof player.getAvailableQualityLevels !== 'function') return;
+    if (!player?.contains(e.target) || inAd(player) || typeof player.getAvailableQualityLevels !== 'function') return;
     const id = player.getVideoData?.()?.video_id;
     if (!id || id === done) return;
     // Best first; 'auto' and unknown names don't count.
-    const pick = player.getAvailableQualityLevels().find((q) => { const i = order.indexOf(q); return i >= 0 && i <= cap; });
-    if (!pick) return;
+    const levels = player.getAvailableQualityLevels();
+    if (!Array.isArray(levels)) return;
+    const pick = levels.find((q) => { const i = order.indexOf(q); return i >= 0 && i <= cap; });
+    const range = typeof player.setPlaybackQualityRange === 'function';
+    const direct = typeof player.setPlaybackQuality === 'function';
+    if (!pick || (!range && !direct)) return;
     done = id;
-    player.setPlaybackQualityRange?.(pick, pick);
-    player.setPlaybackQuality?.(pick);
+    let rangeAccepted = false;
+    // Keep the fixed range even if Auto happens to be at the preferred level.
+    // Avoid asking for a second switch when the range already took effect.
+    if (range) {
+      try {
+        player.setPlaybackQualityRange(pick, pick);
+        rangeAccepted = true;
+        if (!direct) return;
+        const current = player.getPlaybackQuality?.();
+        if (current === pick) return;
+        // Give a queued range change one microtask to settle. Never chase a
+        // different video or a quality choice made before the fallback runs.
+        const video = e.target;
+        Promise.resolve().then(() => {
+          try {
+            if (done !== id || document.getElementById('movie_player') !== player || !player.contains(video) ||
+                inAd(player) || player.getVideoData?.()?.video_id !== id || player.getPlaybackQuality?.() !== current) return;
+            player.setPlaybackQuality(pick);
+          } catch { /* The range was already accepted. */ }
+        });
+        return;
+      } catch {
+        if (!direct) { done = ''; return; }
+      }
+    }
+    // A successful range request may settle later, even if the direct setter throws.
+    try { player.setPlaybackQuality(pick); } catch { if (!rangeAccepted) done = ''; }
   };
   // Media events don't bubble; capture sees every video's.
   document.addEventListener('playing', apply, true);

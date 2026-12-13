@@ -131,6 +131,7 @@
     current = el;
     currentKind = kind;
     announced.add(el);
+    watcher.disconnect();
     post({
       type: 'field', field: token(el), ...rectOf(el), focused: how === 'focus', explicit: how === 'explicit', kind,
       query: kind === 'user' ? el.value : '', username: kind === 'password' ? (userFor(el)?.value || '') : '',
@@ -145,29 +146,38 @@
     const el = document.activeElement;
     const kind = el && !el.value && !announced.has(el) ? kindOf(el) : null;
     if (kind && visible(el)) report(el, 'auto', kind);
+    else watchField(el);
   };
   let timer = 0;
   const soon = () => { clearTimeout(timer); timer = setTimeout(() => { timer = 0; scan(); }, 350); };
   document.addEventListener('DOMContentLoaded', soon);
   addEventListener('load', soon);
   addEventListener('pageshow', soon);
-  document.addEventListener('visibilitychange', soon);
-  // Hidden pages scan on reveal (visibilitychange); visible mutations only matter when an empty,
-  // unannounced input is already focused (e.g. a delayed password field appearing beside it).
-  new MutationObserver(() => {
-    if (shown || timer || document.visibilityState !== 'visible') return;
-    const el = document.activeElement;
-    if (el instanceof HTMLInputElement && !el.value && !announced.has(el)) soon();
-  }).observe(document, { childList: true, subtree: true });
+  // Watch delayed sign-in steps only while a field could use them. Captions and
+  // chat updates otherwise wake this isolated world in every frame of a video.
+  const watcher = new MutationObserver(() => { if (!shown && !timer) soon(); });
+  const watchField = el => {
+    watcher.disconnect();
+    if (!(el instanceof HTMLInputElement) || el.value || announced.has(el) || document.visibilityState !== 'visible') return;
+    if (isPassword(el) || isUser(el) || (codeType(el) && !NOT_CODE.test(describe(el)))) {
+      watcher.observe(document, { childList: true, subtree: true });
+    }
+  };
+  document.addEventListener('visibilitychange', () => {
+    watcher.disconnect();
+    if (document.visibilityState === 'visible') soon();
+  });
+  document.addEventListener('focusout', () => watcher.disconnect(), true);
 
   // Focus offers logins only for empty fields (not after a fill, not over the page's own autofill).
   addEventListener('blur', (e) => { if (e.target === window) refocus = document.activeElement; }, true);
   document.addEventListener('focusin', (e) => {
     const back = e.target === refocus;
     refocus = null;
-    if (back || filling || e.target.value) return;
+    if (back || filling || e.target.value) { watchField(e.target); return; }
     const kind = kindOf(e.target);
     if (kind) report(e.target, 'focus', kind);
+    else watchField(e.target);
   }, true);
 
   // While the picker is up: ↑ ↓ esc drive it and ↩ picks the selected row; typing in its
@@ -189,12 +199,13 @@
     }
   }, true);
   document.addEventListener('input', (e) => {
+    if (e.target === document.activeElement) watchField(e.target);
     if (shown && !filling && e.isTrusted && narrows(e)) { armed = false; post({ type: 'query', field: token(current), query: current.value }); }
   }, true);
   document.addEventListener('pointerdown', (e) => { if (e.target !== current) dismiss(false); }, true);
   addEventListener('scroll', () => dismiss(false), true);
   addEventListener('resize', () => dismiss(false));
-  addEventListener('pagehide', () => dismiss(false));
+  addEventListener('pagehide', () => { clearTimeout(timer); timer = 0; watcher.disconnect(); dismiss(false); });
 
   // Native → page.
   Object.defineProperty(window, '__anglPasswordsShown', { value: (on, isArmed) => { shown = !!on; armed = shown && !!isArmed; } });

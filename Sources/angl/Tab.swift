@@ -26,8 +26,9 @@ final class Tab: NSObject, WKNavigationDelegate, WKUIDelegate {
     private var playingAudio = false
     /// Speaker glyph: WebKit's audio flag, or the media frames when that private API is missing.
     var isPlaying: Bool { Tab.observesAudio ? playingAudio : mediaPlaying }
-    var favicon: NSImage?
-    private var iconHost: String?
+    private var iconRequest: Task<Void, Never>?
+    private var iconURL: URL?
+    var pageIcon: NSImage? { iconURL.flatMap(Favicons.cached) }
     private(set) var isLoading = false
     private(set) var progress: Double = 0
     /// href of the link the page's context menu opened on (from status.js).
@@ -36,8 +37,6 @@ final class Tab: NSObject, WKNavigationDelegate, WKUIDelegate {
     init(node: TabNode, owner: BrowserWindowController) {
         self.node = node
         self.owner = owner
-        favicon = Tab.storedFavicon(for: node.url)
-        iconHost = node.url?.host()
     }
 
     var browser: Browser { Browser.shared }
@@ -91,6 +90,7 @@ final class Tab: NSObject, WKNavigationDelegate, WKUIDelegate {
         PasskeyBridge.shared.documentGone(in: self)
         owner.endPageFullscreen(of: self, tellPage: false)
         guard let wv = webView else { return }
+        iconRequest?.cancel()
         captureState()
         observers.removeAll()
         if Tab.observesAudio { wv.removeObserver(self, forKeyPath: Tab.audioKey) }
@@ -173,10 +173,10 @@ final class Tab: NSObject, WKNavigationDelegate, WKUIDelegate {
                 }
             },
             wv.observe(\.canGoBack, options: [.new]) { [weak self] _, _ in
-                MainActor.assumeIsolated { self.map { $0.owner.tabChanged($0) } }
+                MainActor.assumeIsolated { if let self, self.owner.active === self { self.owner.navBar.update() } }
             },
             wv.observe(\.canGoForward, options: [.new]) { [weak self] _, _ in
-                MainActor.assumeIsolated { self.map { $0.owner.tabChanged($0) } }
+                MainActor.assumeIsolated { if let self, self.owner.active === self { self.owner.navBar.update() } }
             },
         ]
         if Tab.observesAudio { wv.addObserver(self, forKeyPath: Tab.audioKey, options: [.new], context: nil) }
@@ -258,7 +258,7 @@ final class Tab: NSObject, WKNavigationDelegate, WKUIDelegate {
         let advancedEnabled = browser.settings.blocking.advanced && p.blocker
         let content = browser.settings.content
         let nightAudio = content.nightAudio
-        let youtubeFrames = content.youtubeFrames
+        let youtubeFrames = content.youtubeFrames && InjectedScripts.isYouTube(url)
         let blocker = browser.web.blocker
         let lists = "\(p.blocker)|\(p.blockRemoteFonts)|\(blocker.lists.count)|\(blocker.manifest?.generated.timeIntervalSince1970 ?? 0)|\(blocker.fontList != nil)|\(youtubeFrames && blocker.youtubeList != nil)"
         if lists != applied.lists {
@@ -272,7 +272,7 @@ final class Tab: NSObject, WKNavigationDelegate, WKUIDelegate {
             browser.web.scripts.install(scripts, on: c)
         }
         nightAudioInstalled = nightAudio && p.javascript
-        youtubeFramesInstalled = youtubeFrames && InjectedScripts.isYouTube(url)
+        youtubeFramesInstalled = youtubeFrames
         let handlers = "\(isInternal)|\(isTwitch)|\(Passwords.shared.enabled)|\(twitch.emotes)|\(content.fullscreen != .native)"
         if handlers != applied.handlers {
             applied.handlers = handlers
@@ -532,16 +532,11 @@ final class Tab: NSObject, WKNavigationDelegate, WKUIDelegate {
 
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
         // The old document's frames are gone; the new one's report again once their media plays.
-        let wasPlaying = isPlaying
         mediaFrames = [:]
         owner.endPageFullscreen(of: self, tellPage: false)
-        if isPlaying != wasPlaying { owner.tabChanged(self) }
         if let p = policy { webView.pageZoom = p.zoom }
-        // New host: show its stored icon (or none) until the page's own icon loads.
-        if webView.url?.host() != iconHost {
-            iconHost = webView.url?.host()
-            favicon = Tab.storedFavicon(for: webView.url)
-        }
+        iconRequest?.cancel()
+        iconURL = nil
         Passwords.shared.pageHidden(in: self)
         PasskeyBridge.shared.documentGone(in: self)
         owner.tabChanged(self)
@@ -719,79 +714,35 @@ final class Tab: NSObject, WKNavigationDelegate, WKUIDelegate {
 
     // MARK: Favicons
 
-    /// Icon URL -> icon, so a site's pages don't refetch it. Only the 32x32 bitmaps live here,
-    /// never the downloaded originals (touch icons, SVGs).
-    private static var faviconCache: [String: NSImage] = [:]
-    /// Per-host icons, memory over `Paths.faviconsDir`; a nil value marks a known miss.
-    private static var hostIcons: [String: NSImage?] = [:]
+    static func storedFavicon(for url: URL?) -> NSImage? { Favicons.stored(for: url) }
 
-    static func storedFavicon(for url: URL?) -> NSImage? {
-        guard let url, url.scheme == "http" || url.scheme == "https", let host = url.host()?.lowercased() else { return nil }
-        if let hit = hostIcons[host] { return hit }
-        let file = Browser.shared.paths.faviconsDir.appendingPathComponent(host + ".png")
-        let img = (try? Data(contentsOf: file)).flatMap(NSImage.init(data:))
-        img?.size = NSSize(width: 16, height: 16)
-        hostIcons[host] = img
-        return img
+    static func warmFavicon(for url: URL?, onLoad: @escaping @MainActor () -> Void) {
+        Favicons.warm(for: url, onLoad: onLoad)
     }
 
-    /// Shrinks a downloaded icon to the 32x32 bitmap kept in memory and on disk.
-    private static func storeFavicon(_ img: NSImage, for url: URL) -> NSImage? {
-        guard let host = url.host()?.lowercased(),
-              let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 32, pixelsHigh: 32, bitsPerSample: 8,
-                                         samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
-                                         colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) else { return nil }
-        NSGraphicsContext.saveGraphicsState()
-        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
-        img.draw(in: NSRect(x: 0, y: 0, width: 32, height: 32))
-        NSGraphicsContext.restoreGraphicsState()
-        let small = NSImage(size: NSSize(width: 16, height: 16))
-        small.addRepresentation(rep)
-        hostIcons[host] = small
-        if let png = rep.representation(using: .png, properties: [:]) {
-            let dir = Browser.shared.paths.faviconsDir
-            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-            try? png.write(to: dir.appendingPathComponent(host + ".png"), options: .atomic)
+    static func forgetFavicons() { Favicons.clear() }
+
+    func loadFavicon() {
+        guard browser.settings.tabs.siteIcons == .favicons, let wv = webView, let page = wv.url,
+              let host = Favicons.host(page), container.proxy == nil else { return }
+        iconRequest?.cancel()
+        let generation = Favicons.generation
+        iconRequest = Task { [weak self, weak wv] in
+            guard let urls = try? await wv?.callAsyncJavaScript(Favicons.candidates, contentWorld: InjectedScripts.world) as? [String] else { return }
+            for raw in urls {
+                guard !Task.isCancelled, generation == Favicons.generation,
+                      self?.webView === wv, wv?.url == page,
+                      self?.browser.settings.tabs.siteIcons == .favicons else { return }
+                guard let source = URL(string: raw), Favicons.host(source) != nil,
+                      let image = await Favicons.fetch(source) else { continue }
+                guard let self, !Task.isCancelled, generation == Favicons.generation,
+                      webView === wv, wv?.url == page, browser.settings.tabs.siteIcons == .favicons else { return }
+                iconURL = source
+                Favicons.remember(image, for: host)
+                owner.tabChanged(self)
+                return
+            }
         }
-        return small
-    }
-
-    /// "Clear all history" also forgets which hosts we have icons for.
-    static func forgetFavicons() {
-        hostIcons.removeAll()
-        faviconCache.removeAll()
-        try? FileManager.default.removeItem(at: Browser.shared.paths.faviconsDir)
-    }
-
-    private static let faviconSession: URLSession = {
-        let c = URLSessionConfiguration.ephemeral
-        c.timeoutIntervalForRequest = 10
-        c.httpCookieAcceptPolicy = .never
-        return URLSession(configuration: c)
-    }()
-
-    private func loadFavicon() {
-        guard let wv = webView, let page = wv.url, page.scheme == "http" || page.scheme == "https",
-              container.proxy == nil else { return } // never fetch around a container's proxy
-        let js = """
-        const l = [...document.querySelectorAll('link[rel~="icon"], link[rel="apple-touch-icon"]')];
-        const best = l.find(x => /svg/.test(x.type || x.href)) || l.find(x => /32|48|64|96|180/.test(x.sizes && x.sizes.value || '')) || l[0];
-        return best ? best.href : location.origin + '/favicon.ico';
-        """
-        Task { @MainActor [weak self] in
-            guard let raw = try? await wv.callAsyncJavaScript(js, contentWorld: InjectedScripts.world) as? String,
-                  let iconURL = URL(string: raw), iconURL.scheme == "https" || iconURL.scheme == "http" else { return }
-            if let cached = Tab.faviconCache[raw] { self?.setFavicon(cached); return }
-            guard let (data, _) = try? await Tab.faviconSession.data(from: iconURL), let img = NSImage(data: data),
-                  img.isValid, let small = Tab.storeFavicon(img, for: page) else { return }
-            Tab.faviconCache[raw] = small
-            self?.setFavicon(small)
-        }
-    }
-
-    private func setFavicon(_ img: NSImage) {
-        favicon = img
-        owner.tabChanged(self)
     }
 }
 
@@ -832,6 +783,13 @@ final class AnglWebView: WKWebView {
         guard let tab, let link = tab.contextLink, link.scheme == "http" || link.scheme == "https" else { return }
         let index = (menu.items.firstIndex { $0.identifier?.rawValue == "WKMenuItemIdentifierOpenLinkInNewWindow" } ?? -1) + 1
         var extra: [NSMenuItem] = []
+        if tab.browser.settings.tabs.splitView, tab.owner.active === tab {
+            extra.append(ClosureMenuItem("Open Link in Split View") { [weak tab] in
+                guard let tab, tab.owner.active === tab, tab.browser.settings.tabs.splitView else { return }
+                let child = tab.owner.openChild(of: tab, url: link, configuration: nil, activate: false)
+                tab.owner.split(with: child.node)
+            })
+        }
         let containers = Browser.shared.workspaces.containers
         if containers.count > 1 {
             let sub = NSMenu()

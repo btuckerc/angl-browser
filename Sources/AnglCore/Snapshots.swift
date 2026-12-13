@@ -26,7 +26,14 @@ public struct SnapshotInfo: Codable, Sendable {
 }
 
 /// Reads, writes, lists, and prunes snapshots in a directory.
-public struct SnapshotStore {
+public final class SnapshotStore {
+    // Keep only small summaries. An external edit or atomic replacement invalidates the entry.
+    private struct Stamp: Equatable {
+        let modified: Date
+        let size: Int
+        let fileID: UInt64
+    }
+    private var cache: [URL: (stamp: Stamp, info: SnapshotInfo)] = [:]
     private let dir: URL
     public init(dir: URL) { self.dir = dir }
 
@@ -37,12 +44,29 @@ public struct SnapshotStore {
 
     /// Lists readable snapshots, newest first.
     public func list() -> [SnapshotInfo] {
-        files.compactMap { url in
+        var fresh: [URL: (stamp: Stamp, info: SnapshotInfo)] = [:]
+        let result = files.compactMap { url -> SnapshotInfo? in
+            let stamp = Self.stamp(url)
+            if let stamp, let hit = cache[url], hit.stamp == stamp {
+                fresh[url] = hit
+                return hit.info
+            }
             guard let snapshot = try? JSONFile.read(Snapshot.self, from: url) else { return nil }
-            return SnapshotInfo(id: url.deletingPathExtension().lastPathComponent, date: snapshot.date,
-                                auto: snapshot.auto, windows: snapshot.session.windows.count,
-                                workspaces: snapshot.workspaces.workspaces.count, tabs: snapshot.session.tabCount)
-        }.sorted { $0.date > $1.date }
+            let info = SnapshotInfo(id: url.deletingPathExtension().lastPathComponent, date: snapshot.date,
+                                    auto: snapshot.auto, windows: snapshot.session.windows.count,
+                                    workspaces: snapshot.workspaces.workspaces.count, tabs: snapshot.session.tabCount)
+            if let stamp { fresh[url] = (stamp, info) }
+            return info
+        }
+        cache = fresh
+        return result.sorted { $0.date > $1.date }
+    }
+
+    private static func stamp(_ url: URL) -> Stamp? {
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
+              let date = attrs[.modificationDate] as? Date, let size = attrs[.size] as? Int,
+              let id = attrs[.systemFileNumber] as? UInt64 else { return nil }
+        return Stamp(modified: date, size: size, fileID: id)
     }
 
     /// Saves a snapshot using a UTC timestamp filename.
@@ -74,9 +98,12 @@ public struct SnapshotStore {
         let automatic = list().filter(\.auto)
         let retained = Set(automatic.prefix(max(0, keepAuto)).map(\.id))
         let calendar = Calendar(identifier: .gregorian)
-        for item in automatic where !retained.contains(item.id) {
-            let age = calendar.dateComponents([.day], from: item.date, to: Date()).day ?? Int.max
-            let newestToday = automatic.first { calendar.isDate($0.date, inSameDayAs: item.date) }?.id == item.id
+        let now = Date()
+        var days = Set<Date>()
+        for item in automatic {
+            let newestToday = days.insert(calendar.startOfDay(for: item.date)).inserted
+            if retained.contains(item.id) { continue }
+            let age = calendar.dateComponents([.day], from: item.date, to: now).day ?? Int.max
             if age >= 0 && age < 30 && newestToday { continue }
             delete(id: item.id)
         }

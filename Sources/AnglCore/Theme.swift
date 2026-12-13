@@ -35,28 +35,44 @@ public struct Theme: Codable, Equatable, Sendable {
         public var warn = "#ffdf6b"
         public var danger = "#ff8eaf"
         public var dangerStrong = "#e85b92"
-        /// Hairlines and outlines. "auto" tints them with the accent; a hex colour pins them.
+        /// Hairlines and outlines. "auto" follows the contrast of the theme. A hex colour pins them.
         public var border = "auto"
         public var workspaces = ["#55c3e8", "#a6e25f", "#ffdf6b", "#ff8eaf", "#e85b92", "#deddda", "#39545b"]
 
         public struct Bg: Codable, Equatable, Sendable {
-            public var base = "#1d1d1d"
-            public var sidebar = "#181818"
-            public var raised = "#242424"
-            public var selected = "#303030"
+            public var base = "#1b1d21"
+            public var sidebar = "#15171b"
+            public var raised = "#25282e"
+            public var selected = "#343941"
         }
 
         public struct Fg: Codable, Equatable, Sendable {
-            public var primary = "#deddda"
-            public var secondary = "#a3a29f"
-            public var muted = "#8c8c8b"
+            public var primary = "#f1f2f4"
+            public var secondary = "#bbc0c9"
+            public var muted = "#9fa7b4"
         }
 
-        /// The border colour actually drawn: "auto" (or anything unparsable) mixes 35% accent into the base background.
+        /// Neutral glass highlights follow the foreground. Keep custom fills and check the
+        /// keyboard outline and Return symbol against the row on each of its possible surfaces.
+        public func rowSelection(glass: Bool, light: Bool) -> (fill: String, cue: String) {
+            var fill = bg.selected
+            if glass, fill == (light ? Colors.light.bg.selected : Bg().selected), let ink = parseHexColor(fg.primary) {
+                func byte(_ value: Double) -> Int { Int((value * 255).rounded()) }
+                fill = String(format: "#%02x%02x%02x%02x", byte(ink.r), byte(ink.g), byte(ink.b), byte(light ? 0.115 : 0.15))
+            }
+            for cue in [accent, fg.primary, "#ffffff", "#000000"] {
+                if [bg.base, bg.sidebar, bg.raised].allSatisfy({ (contrastRatio(cue, fill, backing: $0) ?? 0) >= 3 }) {
+                    return (fill, cue)
+                }
+            }
+            return (fill, fg.primary)
+        }
+
+        /// Quiet structural separators stay independent of the selected accent.
         public var resolvedBorder: String {
             if parseHexColor(border) != nil { return border }
-            guard let a = parseHexColor(accent), let b = parseHexColor(bg.base) else { return "#39545b" }
-            func mix(_ x: Double, _ y: Double) -> Int { Int(((x * 0.35 + y * 0.65) * 255).rounded()) }
+            guard let a = parseHexColor(fg.primary), let b = parseHexColor(bg.base) else { return "#3b3d41" }
+            func mix(_ x: Double, _ y: Double) -> Int { Int(((x * 0.15 + y * 0.85) * 255).rounded()) }
             return String(format: "#%02x%02x%02x", mix(a.r, b.r), mix(a.g, b.g), mix(a.b, b.b))
         }
 
@@ -107,12 +123,12 @@ public struct Theme: Codable, Equatable, Sendable {
         /// The built-in light palette: every text colour reads at 4.5:1 or better on base, sidebar and raised.
         public static let light: Colors = {
             var c = Colors()
-            c.bg = Bg(base: "#fafaf9", sidebar: "#f0efed", raised: "#ffffff", selected: "#e2e1de")
-            c.fg = Fg(primary: "#1d1d1d", secondary: "#4a4946", muted: "#6b6a66")
-            c.accent = "#0e759a"
-            c.ok = "#3d7a17"
-            c.warn = "#876800"
-            c.danger = "#c0245d"
+            c.bg = Bg(base: "#f7f8fa", sidebar: "#eef0f4", raised: "#ffffff", selected: "#dce3ec")
+            c.fg = Fg(primary: "#20242b", secondary: "#495261", muted: "#576274")
+            c.accent = "#096987"
+            c.ok = "#366c13"
+            c.warn = "#765b00"
+            c.danger = "#ba2054"
             c.dangerStrong = "#a01d4d"
             return c
         }()
@@ -162,7 +178,7 @@ public struct Theme: Codable, Equatable, Sendable {
         public var address: Address = .palette
         public var newTab: NewTab = .field
         public var caret: Caret = .block
-        /// Use macOS 26+ Liquid Glass on floating panels (falls back to solid on older macOS or with Reduce Transparency / Increase Contrast).
+        /// Use macOS 26+ Liquid Glass for the sidebar, address fields and floating panels (falls back to solid on older macOS or with Reduce Transparency / Increase Contrast).
         public var glass = true
         /// Decoration placement; unknown legacy values deliberately decode to none.
         public var outline: Outline = .none
@@ -268,10 +284,15 @@ public func parseHexColor(_ hex: String) -> (r: Double, g: Double, b: Double, a:
     return (Double((v >> 24) & 0xFF) / 255, Double((v >> 16) & 0xFF) / 255, Double((v >> 8) & 0xFF) / 255, Double(v & 0xFF) / 255)
 }
 
-/// WCAG 2 contrast ratio of `a` drawn over `b` (1…21): a translucent `a` is blended into `b` first;
-/// `b`'s own alpha is ignored (it is the opaque surface). Invalid input → nil.
-public func contrastRatio(_ a: String, _ b: String) -> Double? {
-    guard let f = parseHexColor(a), let g = parseHexColor(b) else { return nil }
+/// WCAG 2 contrast ratio of `a` drawn over `b` (1…21). A translucent background is
+/// composited over the optional backing surface, or treated as opaque when no backing is given.
+public func contrastRatio(_ a: String, _ b: String, backing: String? = nil) -> Double? {
+    guard let f = parseHexColor(a), var g = parseHexColor(b) else { return nil }
+    if let backing, g.a < 1 {
+        guard let surface = parseHexColor(backing) else { return nil }
+        func blend(_ x: Double, _ y: Double) -> Double { x * g.a + y * (1 - g.a) }
+        g = (blend(g.r, surface.r), blend(g.g, surface.g), blend(g.b, surface.b), 1)
+    }
     func lin(_ v: Double) -> Double { v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4) }
     func luminance(_ r: Double, _ gr: Double, _ bl: Double) -> Double { 0.2126 * lin(r) + 0.7152 * lin(gr) + 0.0722 * lin(bl) }
     func over(_ x: Double, _ y: Double) -> Double { x * f.a + y * (1 - f.a) }

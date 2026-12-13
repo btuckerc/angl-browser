@@ -1431,9 +1431,9 @@ private final class PickerList: NSView {
     private func drawRow(_ i: Int) {
         let r = rowRect(i), row = rows[i]
         if i == selected {
-            fillRowPill(r, fill: style.selected, bar: style.accent, radius: style.smallRadius)
+            fillRowPill(r, fill: style.selected, radius: style.smallRadius)
         } else if i == hovered {
-            fillRowPill(r, fill: style.selected.withAlphaComponent(0.55), bar: nil, radius: style.smallRadius)
+            fillRowPill(r, fill: style.selected.withAlphaComponent(0.55), radius: style.smallRadius)
         }
         let textX = r.minX + 36, right = r.maxX - 12
         switch row {
@@ -1507,12 +1507,15 @@ private final class PickerList: NSView {
     private func drawIcon(_ e: Entry, in rect: NSRect) {
         let host = e.host.flatMap { $0.split(separator: ":").first.map(String.init) }
         let tile = style.smallRadius > 0 ? NSBezierPath(roundedRect: rect, xRadius: style.smallRadius, yRadius: style.smallRadius) : NSBezierPath(rect: rect)
-        if let host, let icon = Tab.storedFavicon(for: URL(string: "https://" + host)) {
+        let site = host.flatMap { URL(string: "https://" + $0) }
+        let useIcons = Browser.shared.settings.tabs.siteIcons == .favicons
+        if useIcons, let icon = Tab.storedFavicon(for: site) {
             (Self.isLight(icon) ? style.border : NSColor(white: 0.97, alpha: 1)).setFill()
             tile.fill()
             icon.draw(in: rect.insetBy(dx: 3, dy: 3), from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
             return
         }
+        if useIcons { Tab.warmFavicon(for: site) { [weak self] in self?.setNeedsDisplay(rect) } }
         style.border.setFill(); tile.fill()
         let letter = e.login.title.first.map { String($0).uppercased() } ?? "?"
         let font = NSFont.systemFont(ofSize: 11, weight: .semibold)

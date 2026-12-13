@@ -4,7 +4,7 @@
   const defaults = {
     search: { engine: 'https://duckduckgo.com/?q=%s', keywords: { d: 'https://duckduckgo.com/?q=%s', g: 'https://www.google.com/search?q=%s', w: 'https://en.wikipedia.org/wiki/Special:Search?search=%s', yt: 'https://www.youtube.com/results?search_query=%s', gh: 'https://github.com/search?q=%s', k: 'https://kagi.com/search?q=%s' } },
     content: { javascript: true, blockRemoteFonts: false, blocker: true, square: true, dark: 'off', zoom: 1, nightAudio: false, blockAutoplay: true, youtubeFrames: true, fullscreen: 'screen', autoPictureInPicture: false, youtubeQuality: 'auto', hardening: 'off' },
-    tabs: { unloadAfterMinutes: 0, autoArchive: false, archiveAfterHours: 24, restoreOnLaunch: true, routeByURL: true, favorites: false, splitView: false, closeWindowWithLastTab: true },
+    tabs: { siteIcons: 'favicons', hoverPreviews: false, hideNotificationCounts: false, unloadAfterMinutes: 0, autoArchive: false, archiveAfterHours: 24, restoreOnLaunch: true, routeByURL: true, favorites: false, splitView: false, closeWindowWithLastTab: true },
     downloads: { folder: '~/Downloads' },
     privacy: { cleanURLs: true, safariUserAgent: true, forgetOnQuit: false, keepSignedIn: ['google.com', 'youtube.com'] },
     blocking: { lists: [
@@ -20,6 +20,7 @@
   const clone = (value) => JSON.parse(JSON.stringify(value));
   let settings = clone(defaults);
   const themeDefaults = {
+    appearance: 'dark',
     radius: 8,
     color: { accent: '#55c3e8' },
     window: { address: 'palette', newTab: 'field', caret: 'block', glass: true, outline: 'none', outlineColor: 'accent', outlineCustomColor: '#55c3e8', outlineWidth: 0.5, outlineOpacity: 0.55, outlineInactiveOpacity: 0.15 },
@@ -33,7 +34,7 @@
   };
   let mockAccount = { state: 'locked', email: 'you@example.com', server: 'bitwarden.com' };
   const mock = {
-    'settings.get': () => ({ settings, defaults, capabilities: { noJIT: true, liquidGlass: true }, files: { settings: '~/config/angl/settings.json', theme: '~/config/angl/theme.json', keys: '~/config/angl/keys.json', css: '~/config/angl/css' } }),
+    'settings.get': () => ({ settings, defaults, capabilities: { noJIT: true }, files: { settings: '~/config/angl/settings.json', theme: '~/config/angl/theme.json', keys: '~/config/angl/keys.json', css: '~/config/angl/css' } }),
     'settings.set': ({ path, value }) => {
       const parts = path.split('.');
       let target = settings;
@@ -96,10 +97,10 @@
       return { items: offset ? [] : items };
     },
     'recovery.query': ({ text = '', offset = 0 }) => ({ items: offset ? [] : [
-      { id: 'r1', createdAt: new Date(Date.now() - 9e5).toISOString(), saved: { title: 'Swift Forums', url: 'https://forums.swift.org' } },
-      { id: 'r2', createdAt: new Date(Date.now() - 72e5).toISOString(), saved: {} },
-      { id: 'r3', createdAt: new Date(Date.now() - 3 * 864e5).toISOString(), saved: { title: 'angl', url: 'https://github.com/btuckerc/angl' } }
-    ].filter((item) => ((item.saved.title || '') + (item.saved.url || '')).toLowerCase().includes(text.toLowerCase())) }),
+      { id: 'r1', createdAt: new Date(Date.now() - 9e5).toISOString(), title: 'Swift Forums', url: 'https://forums.swift.org' },
+      { id: 'r2', createdAt: new Date(Date.now() - 72e5).toISOString(), title: '', url: '' },
+      { id: 'r3', createdAt: new Date(Date.now() - 3 * 864e5).toISOString(), title: 'angl', url: 'https://github.com/btuckerc/angl' }
+    ].filter((item) => ((item.title || '') + (item.url || '')).toLowerCase().includes(text.toLowerCase())) }),
     'config.reveal': () => ({}),
     'passwords.status': () => mockAccount
   };

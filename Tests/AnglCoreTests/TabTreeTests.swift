@@ -29,6 +29,26 @@ final class TabTreeTests: XCTestCase {
         XCTAssertEqual(TabTree.revision, last, "reads leave it alone")
     }
 
+    func testTraversalAndRestoringAChildUnderACollapsedTab() {
+        let tree = TabTree(), folder = TabNode(kind: .folder, title: "group")
+        let a = tab("a"), b = tab("b"), c = tab("c"), pin = tab("pin")
+        tree.insert(a)
+        tree.insert(folder, under: a)
+        tree.insert(c, under: folder)
+        tree.insert(pin)
+        tree.pin(pin)
+        a.collapsed = true
+        let restored = SavedNode(b).makeNode(into: tree, under: a, at: 0)
+        XCTAssertTrue(tree.node(b.id) === restored)
+        XCTAssertTrue(restored.parent === a)
+        XCTAssertEqual(tree.visibleNodes.map(\.title), ["a"])
+        XCTAssertEqual(tree.allTabs.map(\.title), ["pin", "a", "b", "c"])
+        XCTAssertEqual(a.descendantCount(tabsOnly: true), 2)
+        XCTAssertEqual(a.descendantCount(tabsOnly: false), 3)
+        a.collapsed = false
+        XCTAssertEqual(tree.visibleNodes.map(\.title), ["a", "b", "group", "c"])
+    }
+
     func testClosingParentPromotesChildrenInPlace() {
         let t = TabTree()
         let a = tab("a"), b = tab("b"), c = tab("c"), d = tab("d")

@@ -10,15 +10,15 @@ final class NavBar: FlatView, NSTextFieldDelegate {
     enum Disposition { case current, newTab, childTab, newWindow }
 
     unowned let owner: BrowserWindowController
-    var leadingInset: CGFloat = 78 { didSet { needsLayout = true } }
+    var leadingInset: CGFloat = 78 { didSet { if leadingInset != oldValue { needsLayout = true } } }
 
     private let sidebarButton = GlyphButton(size: 24)
     private let backButton = GlyphButton(size: 24)
     private let forwardButton = GlyphButton(size: 24)
     private let reloadButton = GlyphButton(size: 24)
     private let newTabButton = GlyphButton(size: 24)
-    private let box = FlatView()
-    private let square = FlatView()
+    private let box = MaterialView()
+    private let identity = AddressIcon()
     let field = URLTextField()
     private let siteButton = GlyphButton(size: 22)
     private let progressBar = FlatView()
@@ -36,7 +36,7 @@ final class NavBar: FlatView, NSTextFieldDelegate {
         }
         siteButton.translatesAutoresizingMaskIntoConstraints = true
         addSubview(box)
-        box.addSubview(square)
+        box.addSubview(identity)
         box.addSubview(field)
         box.addSubview(siteButton)
         box.addSubview(progressBar)
@@ -62,7 +62,7 @@ final class NavBar: FlatView, NSTextFieldDelegate {
         field.cell?.wraps = false
         field.lineBreakMode = .byTruncatingTail
         field.delegate = self
-        field.placeholderString = "search or address (> for commands)"
+        field.placeholderString = "Search or enter address"
         field.onFocus = { [weak self] in if self?.editing == false { self?.beginEditing(prefill: nil) } }
         suggestions.anchor = { [weak self] in self?.boxRectOnScreen ?? .zero }
         suggestions.onPick = { [weak self] s, d in self?.run(s, d) }
@@ -83,17 +83,18 @@ final class NavBar: FlatView, NSTextFieldDelegate {
         }
         let sidebarKey = Commands.sidebarShortcutLabel
         sidebarButton.toolTip = "Toggle sidebar" + (sidebarKey.isEmpty ? "" : " (\(sidebarKey))")
-        siteButton.image = s.symbol("gearshape", size: s.glyph - 3)
+        siteButton.image = s.symbol("slider.horizontal.3", size: s.glyph - 3)
         sidebarButton.image = s.symbol("sidebar.left")
         backButton.image = s.symbol("chevron.left")
         forwardButton.image = s.symbol("chevron.right")
         newTabButton.image = s.symbol("plus")
-        box.fill = s.raised
-        box.borderColor = s.border
-        box.edges = .all
-        box.cornerRadius = s.smallRadius
-        square.cornerRadius = s.tinyRadius
-        field.font = s.mono
+        let glass = s.glass && !owner.paletteMode
+        box.setMaterial(glass, tint: s.raised.withAlphaComponent(0.60), radius: s.radius)
+        box.fill = glass ? nil : s.raised
+        box.borderColor = glass ? nil : s.border
+        box.edges = glass ? [] : .all
+        box.cornerRadius = s.radius
+        field.font = s.ui
         field.textColor = s.primary
         progressBar.fill = s.accent
         suggestions.style = s
@@ -111,7 +112,7 @@ final class NavBar: FlatView, NSTextFieldDelegate {
         x += 6
         newTabButton.frame = NSRect(x: bounds.width - 8 - 24, y: (h - 24) / 2, width: 24, height: 24)
         box.frame = NSRect(x: x, y: (h - 24) / 2, width: max(80, newTabButton.frame.minX - 8 - x), height: 24)
-        square.frame = NSRect(x: 8, y: 7, width: 10, height: 10)
+        identity.frame = NSRect(x: 7, y: 5, width: 14, height: 14)
         siteButton.frame = NSRect(x: box.bounds.width - 23, y: 1, width: 22, height: 22)
         let fh = ceil(field.intrinsicContentSize.height)
         field.frame = NSRect(x: 24, y: (24 - fh) / 2, width: siteButton.frame.minX - 28, height: fh)
@@ -135,21 +136,18 @@ final class NavBar: FlatView, NSTextFieldDelegate {
     // MARK: State
 
     func update() {
+        if owner.paletteMode { owner.sidebar?.updatePaletteHeader(); return }
         let s = owner.style
         let t = owner.active
         backButton.isEnabled = t?.webView?.canGoBack ?? false
         forwardButton.isEnabled = t?.webView?.canGoForward ?? false
         reloadButton.image = s.symbol(t?.isLoading == true ? "xmark" : "arrow.clockwise")
         reloadButton.toolTip = t?.isLoading == true ? "Stop (⌘.)" : "Reload (⌘R)"
-        if let t {
-            let c = t.container
-            square.fill = s.workspaceColor(c.color)
-            square.toolTip = c.name + (c.proxy.map { " · \($0.label)" } ?? "")
-            let p = Browser.shared.policy(for: t.url)
-            let web = t.url?.scheme == "http" || t.url?.scheme == "https"
-            siteButton.isEnabled = web
-            siteButton.tint = !p.javascript && web ? s.warn : s.secondary
-        }
+        reloadButton.isEnabled = t != nil
+        identity.update(t, style: s)
+        let web = t?.url?.scheme == "http" || t?.url?.scheme == "https"
+        siteButton.isEnabled = web
+        siteButton.tint = web && !owner.browser.policy(for: t?.url).javascript ? s.warn : s.secondary
         if !editing {
             showDisplayURL()
         } else if !typed, let url = t?.url {
@@ -159,10 +157,10 @@ final class NavBar: FlatView, NSTextFieldDelegate {
             field.currentEditor()?.selectAll(nil)
         }
         updateProgress()
-        owner.sidebar?.updatePaletteHeader()
     }
 
     func updateProgress() {
+        guard !owner.paletteMode else { return }
         guard let t = owner.active, t.isLoading else { progressBar.isHidden = true; return }
         progressBar.isHidden = false
         progressBar.frame = NSRect(x: 0, y: box.bounds.height - 2, width: box.bounds.width * max(0.05, t.progress), height: 2)
@@ -172,11 +170,11 @@ final class NavBar: FlatView, NSTextFieldDelegate {
         let s = owner.style
         guard let url = owner.active?.url else { field.stringValue = ""; return }
         let text = url.scheme == InternalPages.scheme ? url.absoluteString : Omnibox.display(url)
-        let a = NSMutableAttributedString(string: text, attributes: [.font: s.mono, .foregroundColor: s.secondary])
+        let a = NSMutableAttributedString(string: text, attributes: [.font: s.ui, .foregroundColor: s.secondary])
         if let host = url.host(), let r = text.range(of: host) {
             a.addAttribute(.foregroundColor, value: s.primary, range: NSRange(r, in: text))
         }
-        field.attributedStringValue = a
+        if field.attributedStringValue != a { field.attributedStringValue = a }
     }
 
     // MARK: Editing
@@ -264,6 +262,27 @@ final class NavBar: FlatView, NSTextFieldDelegate {
     }
 }
 
+/// Shared by the address bar and the sidebar pill. Keep the container cue for isolated sessions.
+final class AddressIcon: NSImageView {
+    func update(_ tab: Tab?, style: Style) {
+        let container = tab?.container
+        let label = container.map { $0.name + ($0.proxy.map { " · " + $0.label } ?? "") }
+        if toolTip != label {
+            toolTip = label
+            setAccessibilityLabel(label.map { "Container, " + $0 })
+        }
+        let next: NSImage?
+        if let container, container.id != Container.defaultID || container.proxy != nil || container.clearOnQuit {
+            next = style.symbol("person.crop.circle", tint: style.workspaceColor(container.color))
+        } else if let url = tab?.url {
+            next = style.siteIcon(for: url, tab: tab)
+        } else {
+            next = style.symbol("magnifyingglass", tint: style.secondary)
+        }
+        if image !== next { image = next }
+    }
+}
+
 /// Text field that reports when it gains focus (click or Cmd-L).
 final class URLTextField: NSTextField {
     var onFocus: (() -> Void)?
@@ -279,32 +298,38 @@ final class URLTextField: NSTextField {
 // MARK: - Suggestions
 
 struct Suggestion {
-    enum Kind { case go, search, tab, history, bookmark, archive, command }
+    /// Let the diagonal handle overshoot the text baseline by just one Retina pixel.
+    static let searchIconLift: CGFloat = 0.5
+
+    enum Kind {
+        case go, search, tab, history, bookmark, closed, archive, heading, command
+
+        var glyph: String {
+            switch self {
+            case .go: "arrow.right"
+            case .search: "magnifyingglass"
+            case .tab: "square.on.square"
+            case .history: "clock"
+            case .bookmark: "bookmark"
+            case .closed: "arrow.uturn.backward"
+            case .archive: "archivebox"
+            case .heading: "text.alignleft"
+            case .command: "command"
+            }
+        }
+    }
     var kind: Kind
     var title: String
     var detail: String
     var hint: String
-    var hintColor: NSColor?
     /// Right-click menu for the row (bookmarks).
     var menu: (@MainActor () -> NSMenu)? = nil
     /// Where the row navigates, when that is worth warming a connection to before it's picked:
     /// searches, visited pages and bookmarks, not arbitrary text that merely looks like a host.
     var preconnect: URL? = nil
     /// What → puts in the field to edit once ↑ ↓ picked the row: its address. Nil keeps → a caret move.
-    var edit: String? = nil
+    var edit: URL? = nil
     var act: @MainActor (NavBar.Disposition) -> Void
-
-    var glyph: String {
-        switch kind {
-        case .go: "arrow.right"
-        case .search: "magnifyingglass"
-        case .tab: "square.on.square"
-        case .history: "clock"
-        case .bookmark: "bookmark"
-        case .archive: "archivebox"
-        case .command: "chevron.right"
-        }
-    }
 
     /// What VoiceOver reads for the row: title, address, kind, and a command's shortcut.
     var accessibilityLabel: String {
@@ -314,10 +339,17 @@ struct Suggestion {
         case .tab: "open tab"
         case .history: "history"
         case .bookmark: "bookmark"
+        case .closed: "closed tab"
         case .archive: "archived tab"
+        case .heading: "heading " + hint
         case .command: "command"
         }
-        return [title, detail, kindName, kind == .command ? hint : ""].filter { !$0.isEmpty }.joined(separator: ", ")
+        let extra = switch kind {
+        case .tab where !hint.isEmpty: "Space " + hint
+        case .command, .archive, .closed: hint
+        default: ""
+        }
+        return [title, detail, kindName, extra].filter { !$0.isEmpty }.joined(separator: ", ")
     }
 }
 
@@ -329,9 +361,10 @@ enum Suggestions {
     static let filterLimit = 50
 
     /// `recents`: an empty field lists this window's recent tabs (the floating palette); else nothing.
-    static func compute(_ text: String, window w: BrowserWindowController, recents: Bool = false) -> [Suggestion] {
-        let b = Browser.shared!
-        switch Omnibox.parse(text, settings: b.settings.search) {
+    static func compute(_ text: String, window w: BrowserWindowController, recents: Bool = false,
+                        parsed: OmniboxInput? = nil) -> [Suggestion] {
+        let b = w.browser
+        switch parsed ?? Omnibox.parse(text, settings: b.settings.search) {
         case .empty:
             return recents ? recentTabs(w) : []
         case .command(let q):
@@ -341,20 +374,21 @@ enum Suggestions {
         case .filter(.tabs, let q):
             return tabMatches(q, w).map { tab($0, $1, w) }
         case .filter(.history, let q):
-            return (b.history?.query(q, limit: filterLimit, offset: 0) ?? []).map { history($0, w) }
+            return (b.history?.query(q, limit: filterLimit, offset: 0) ?? []).map { history($0, w, warm: !q.isEmpty) }
         case .filter(.bookmarks, let q):
-            return b.bookmarks.search(q, limit: filterLimit).compactMap { bookmark($0, w) }
-        case .filter(.archive, let q):
-            return (b.history?.recovery(reason: .archived, text: q, limit: filterLimit) ?? []).map { archive($0, w) }
+            return b.bookmarks.search(q, limit: filterLimit).compactMap { bookmark($0, w, warm: !q.isEmpty) }
+        case .filter(let scope, let q):
+            let reason: RecoveryReason = scope == .closed ? .closed : .archived
+            return (b.history?.recovery(reason: reason, text: q, limit: filterLimit) ?? []).map { recovery($0, reason, w) }
         case .navigate(let url):
             let typed = text.trimmingCharacters(in: .whitespaces)
             let isAddress = Omnibox.urlIfAddress(typed) != nil
             var out = [Suggestion(kind: isAddress ? .go : .search, title: typed,
-                                  detail: isAddress ? "" : "search · \(url.host() ?? "")", hint: "↩",
+                                  detail: isAddress ? "" : url.host() ?? "", hint: "",
                                   preconnect: isAddress ? nil : url) { [weak w] d in w?.go(url, disposition: d) }]
             var seen: Set<String> = [url.absoluteString]
             // An open tab stands for its page: the same URL doesn't come back as a bookmark or history row.
-            for (n, ws) in tabMatches(typed, w).prefix(3) {
+            for (n, ws) in tabMatches(typed, w, limit: 3) {
                 out.append(tab(n, ws, w))
                 if let u = n.url { seen.insert(u.absoluteString) }
             }
@@ -372,15 +406,19 @@ enum Suggestions {
         }
     }
 
-    private static func tabMatches(_ q: String, _ w: BrowserWindowController) -> [(TabNode, Workspace)] {
+    private static func tabMatches(_ q: String, _ w: BrowserWindowController, limit: Int = .max) -> [(TabNode, Workspace)] {
         let terms = q.lowercased().split(separator: " ").map(String.init)
         var out: [(TabNode, Workspace)] = []
         for ws in Browser.shared.workspaces.workspaces {
             guard let tr = w.trees[ws.id] else { continue }
             for n in tr.allTabs {
-                let hay = (n.title + " " + (n.url?.absoluteString ?? "")).lowercased()
-                guard terms.allSatisfy({ hay.contains($0) }), n !== w.active?.node else { continue }
+                guard n !== w.active?.node else { continue }
+                if !terms.isEmpty {
+                    let hay = (n.title + " " + (n.url?.absoluteString ?? "")).lowercased()
+                    guard terms.allSatisfy({ hay.contains($0) }) else { continue }
+                }
                 out.append((n, ws))
+                if out.count == limit { return out }
             }
         }
         return out
@@ -393,34 +431,45 @@ enum Suggestions {
     }
 
     private static func tab(_ n: TabNode, _ ws: Workspace, _ w: BrowserWindowController) -> Suggestion {
-        Suggestion(kind: .tab, title: n.title.isEmpty ? "New Tab" : n.title,
-                   detail: n.url.map(Omnibox.display) ?? "", hint: "■",
-                   hintColor: w.style.workspaceColor(ws.color), edit: n.url?.absoluteString) { [weak w] _ in
+        let address = n.url.map(Omnibox.display) ?? ""
+        let title = n.title.isEmpty ? (address.isEmpty ? "New Tab" : address) : w.browser.settings.tabs.tabTitle(n.title)
+        return Suggestion(kind: .tab, title: title, detail: title == address ? "" : address,
+                          hint: ws.id == w.workspaceID ? "" : ws.name, edit: n.url) { [weak w] _ in
             if let w { w.activate(w.tab(n)) }
         }
     }
 
-    private static func history(_ h: HistoryItem, _ w: BrowserWindowController) -> Suggestion {
-        Suggestion(kind: .history, title: h.title.isEmpty ? h.url : h.title,
-                   detail: URL(string: h.url).map(Omnibox.display) ?? h.url, hint: "", preconnect: URL(string: h.url), edit: h.url) { [weak w] d in
-            if let u = URL(string: h.url) { w?.go(u, disposition: d) }
+    private static func history(_ h: HistoryItem, _ w: BrowserWindowController, warm: Bool = true) -> Suggestion {
+        let url = URL(string: h.url)
+        let address = url.map(Omnibox.display) ?? h.url
+        let title = h.title.isEmpty || h.title == h.url ? address : h.title
+        return Suggestion(kind: .history, title: title, detail: title == address ? "" : address, hint: "",
+                          preconnect: warm ? url : nil, edit: url) { [weak w] d in
+            if let url { w?.go(url, disposition: d) }
         }
     }
 
-    private static func archive(_ record: RecoveryRecord, _ w: BrowserWindowController) -> Suggestion {
-        Suggestion(kind: .archive, title: record.saved.title.isEmpty ? (record.saved.url ?? "New Tab") : record.saved.title,
-                   detail: record.saved.url.flatMap(URL.init(string:)).map(Omnibox.display) ?? "", hint: "↩",
-                   edit: record.saved.url) { [weak w] _ in
-            guard w?.restore(record) == true else { return }
-            _ = Browser.shared.history?.deleteRecovery(id: record.id)
+    private static func recovery(_ row: RecoverySummary, _ reason: RecoveryReason, _ w: BrowserWindowController) -> Suggestion {
+        let url = row.url.isEmpty ? nil : URL(string: row.url)
+        let address = url.map(Omnibox.display) ?? row.url
+        return Suggestion(kind: reason == .closed ? .closed : .archive,
+                          title: row.title.isEmpty ? (address.isEmpty ? "New Tab" : address) : row.title,
+                          detail: row.title.isEmpty ? "" : address,
+                          hint: row.createdAt.formatted(.relative(presentation: .numeric, unitsStyle: .narrow)),
+                          edit: url) { [weak w] _ in
+            guard let w, let record = w.browser.history?.recovery(id: row.id), w.restore(record) else {
+                w?.toast("Couldn’t restore tab", color: { $0.warn })
+                return
+            }
+            _ = w.browser.history?.deleteRecovery(id: row.id)
         }
     }
 
-    private static func bookmark(_ bm: Bookmark, _ w: BrowserWindowController) -> Suggestion? {
+    private static func bookmark(_ bm: Bookmark, _ w: BrowserWindowController, warm: Bool = true) -> Suggestion? {
         guard let s = bm.url, let u = URL(string: s) else { return nil }
         return Suggestion(kind: .bookmark, title: bm.title, detail: Omnibox.display(u), hint: "",
                           menu: { [weak w] in w.map { BookmarkMenu.make(bm, $0) } ?? NSMenu() },
-                          preconnect: u, edit: u.absoluteString) { [weak w] d in w?.go(u, disposition: d) }
+                          preconnect: warm ? u : nil, edit: u) { [weak w] d in w?.go(u, disposition: d) }
     }
 }
 
@@ -447,7 +496,7 @@ enum OmniboxEditing {
     /// → on a row ↑ ↓ picked (Chrome's way): its address replaces the field's text with the caret at
     /// the end, to edit before ↩. The caller refreshes the rows for the new text. False: an ordinary →.
     static func takeIntoField(_ suggestion: Suggestion?, field: NSTextField) -> Bool {
-        guard let text = suggestion?.edit, text != field.stringValue, let editor = field.currentEditor() else { return false }
+        guard let text = suggestion?.edit?.absoluteString, text != field.stringValue, let editor = field.currentEditor() else { return false }
         field.stringValue = text
         editor.selectedRange = NSRange(location: (text as NSString).length, length: 0)
         editor.scrollRangeToVisible(editor.selectedRange)
@@ -530,7 +579,7 @@ final class SuggestionsPanel {
     }
 }
 
-/// Rows drawn by hand: glyph, title, mono detail, hint. At most `visible` rows show; the rest scroll
+/// Rows drawn by hand: glyph, title, detail, hint. At most `visible` rows show; the rest scroll
 /// (wheel, or following the selection). The list owns the selection, so the row under the mouse, the
 /// row ↑ ↓ reach and the row Return picks are the same one.
 final class SuggestionList: NSView {
@@ -551,8 +600,14 @@ final class SuggestionList: NSView {
     var selected = 0 {
         didSet {
             guard selected != oldValue else { return }
+            let previousTop = top
             reveal()
-            needsDisplay = true
+            if top == previousTop {
+                setNeedsDisplay(rowRect(oldValue))
+                setNeedsDisplay(rowRect(selected))
+            } else {
+                needsDisplay = true
+            }
             guard let axRows else { return }
             for (i, e) in axRows.enumerated() { e.setAccessibilitySelected(i == selected) }
             NSAccessibility.post(element: self, notification: .selectedChildrenChanged)
@@ -561,7 +616,11 @@ final class SuggestionList: NSView {
     var onPick: ((Int) -> Void)?
     var current: Suggestion? { items.indices.contains(selected) ? items[selected] : nil }
     /// ↑ ↓ chose the selection, rather than the list's default first row or the pointer.
-    private(set) var keyed = false
+    private(set) var keyed = false {
+        didSet {
+            if keyed != oldValue, items.indices.contains(selected) { setNeedsDisplay(rowRect(selected)) }
+        }
+    }
     /// The first row on screen.
     private var top = 0
     /// Scroll-wheel travel not yet worth a whole row.
@@ -709,37 +768,61 @@ final class SuggestionList: NSView {
             if rOuter > 0 { NSBezierPath(roundedRect: bounds, xRadius: rOuter, yRadius: rOuter).fill() } else { bounds.fill() }
         }
         if embedded {
-            (s.glass ? s.border.withAlphaComponent(0.5) : s.border).setFill()
+            s.paletteDivider.setFill()
             NSRect(x: s.radius > 0 ? 8 : 0, y: 0, width: max(0, bounds.width - (s.radius > 0 ? 16 : 0)), height: 1).fill()
         }
+        let mixed = items.first?.kind == .search || items.first?.kind == .go
         for i in items.indices.clamped(to: top..<(top + Self.visible)) {
-            let item = items[i]
             let r = rowRect(i), y = r.minY
-            if i == selected {
-                fillRowPill(r, fill: s.selected, bar: s.accent, radius: s.smallRadius)
-            }
-            if let img = s.symbol(item.glyph, tint: s.secondary) {
-                img.draw(in: NSRect(x: r.minX + 12, y: y + (r.height - img.size.height) / 2, width: img.size.width, height: img.size.height))
+            guard needsToDraw(r) else { continue }
+            let item = items[i]
+            if i == selected { s.drawSelectedRow(r, focused: keyed) }
+            // A site keeps the same identity as in the sidebar. In a mixed list, its
+            // trailing symbol still distinguishes a tab from a bookmark or a visit.
+            let page = item.edit != nil || item.kind == .tab
+            if page, let icon = s.siteIcon(for: item.edit) {
+                if Browser.shared.settings.tabs.siteIcons == .favicons {
+                    Tab.warmFavicon(for: item.edit) { [weak self] in self?.setNeedsDisplay(r) }
+                }
+                icon.draw(in: NSRect(x: r.minX + 11, y: r.midY - 8, width: 16, height: 16),
+                          from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+            } else if let icon = s.symbol(item.kind.glyph, tint: s.secondary) {
+                let lift = item.kind == .search ? (Suggestion.searchIconLift * scale).rounded() / scale : 0
+                icon.draw(in: NSRect(x: r.minX + 19 - icon.size.width / 2, y: r.midY - icon.size.height / 2 - lift,
+                                     width: icon.size.width, height: icon.size.height))
             }
             // One shared baseline centred on the UI font's cap height keeps title, URL and hint level.
             let baseline = ((y + (r.height + s.ui.capHeight) / 2) * scale).rounded() / scale
-            var hintW: CGFloat = 0
-            if !item.hint.isEmpty {
-                let hAttrs: [NSAttributedString.Key: Any] = [.font: s.monoSmall, .foregroundColor: item.hintColor ?? s.muted]
-                let hLine = CTLineCreateWithAttributedString(NSAttributedString(string: item.hint, attributes: hAttrs))
-                let hw = ceil(CGFloat(CTLineGetTypographicBounds(hLine, nil, nil, nil)))
-                hintW = hw + 16
-                drawBaselineLine(hLine, attrs: hAttrs, x: r.maxX - hw - 12, maxWidth: hw + 1, baseline: baseline, in: cg)
+            var right = r.maxX - 12
+            if mixed && page, let mark = s.symbol(item.kind.glyph, size: s.glyph - 4, tint: s.secondary) {
+                mark.draw(in: NSRect(x: right - 7 - mark.size.width / 2, y: r.midY - mark.size.height / 2,
+                                     width: mark.size.width, height: mark.size.height))
+                right -= 22
+            } else if item.hint.isEmpty, r.width >= 240 {
+                // Keep a stable text width as the Return target moves. Existing hints take priority.
+                if i == selected, let key = s.symbol("return", size: 11, weight: .medium, tint: s.selectionCue) {
+                    key.draw(in: NSRect(x: right - 7 - key.size.width / 2, y: r.midY - key.size.height / 2,
+                                        width: key.size.width, height: key.size.height))
+                }
+                right -= 22
             }
-            let textX = r.minX + 32
-            let avail = r.maxX - textX - hintW - 12
+            if !item.hint.isEmpty {
+                let font = item.kind == .command ? s.monoSmall : s.uiSmall
+                let hAttrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: s.secondary]
+                let hLine = CTLineCreateWithAttributedString(NSAttributedString(string: item.hint, attributes: hAttrs))
+                let hw = min(ceil(CGFloat(CTLineGetTypographicBounds(hLine, nil, nil, nil))), floor(r.width / 3))
+                drawBaselineLine(hLine, attrs: hAttrs, x: right - hw, maxWidth: hw + 1, baseline: baseline, in: cg)
+                right -= hw + 12
+            }
+            let textX = r.minX + 35
+            let avail = right - textX
             let tAttrs: [NSAttributedString.Key: Any] = [.font: s.ui, .foregroundColor: s.primary]
             let tLine = CTLineCreateWithAttributedString(NSAttributedString(string: item.title, attributes: tAttrs))
             let naturalTitleW = ceil(CGFloat(CTLineGetTypographicBounds(tLine, nil, nil, nil)))
-            let titleW = min(naturalTitleW, item.detail.isEmpty ? avail : avail * 0.55)
+            let titleW = min(naturalTitleW, item.detail.isEmpty || avail < 120 ? avail : avail * 0.64)
             drawBaselineLine(tLine, attrs: tAttrs, x: textX, maxWidth: titleW, baseline: baseline, in: cg)
-            if !item.detail.isEmpty {
-                let dAttrs: [NSAttributedString.Key: Any] = [.font: s.monoSmall, .foregroundColor: s.secondary]
+            if !item.detail.isEmpty, avail - titleW > 32 {
+                let dAttrs: [NSAttributedString.Key: Any] = [.font: s.uiSmall, .foregroundColor: s.secondary]
                 let dLine = CTLineCreateWithAttributedString(NSAttributedString(string: item.detail, attributes: dAttrs))
                 let dx = textX + titleW + 10
                 drawBaselineLine(dLine, attrs: dAttrs, x: dx, maxWidth: max(0, avail - titleW - 10), baseline: baseline, in: cg)

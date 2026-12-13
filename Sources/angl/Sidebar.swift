@@ -7,7 +7,7 @@ extension NSPasteboard.PasteboardType {
 
 /// Space squares, favourites, pinned rows, the tab tree and the downloads footer.
 @MainActor
-final class SidebarView: FlatView, NSOutlineViewDataSource, NSOutlineViewDelegate, NSMenuDelegate, NSTextFieldDelegate {
+final class SidebarView: MaterialView, NSOutlineViewDataSource, NSOutlineViewDelegate, NSMenuDelegate, NSTextFieldDelegate {
     unowned let owner: BrowserWindowController
     var onEnter: (() -> Void)?
     var onExit: (() -> Void)?
@@ -15,8 +15,11 @@ final class SidebarView: FlatView, NSOutlineViewDataSource, NSOutlineViewDelegat
     private let strip: WorkspaceStrip
     private let favorites: FavoriteStrip
     private let pinned: PinnedRows
+    private(set) var preview: TabPreview?
     private let scroll = SidebarScrollView()
     let outline = TabOutlineView()
+    private let newTab = GlyphButton()
+    private var belowTabs: NSTrackingArea?
     private let footer: DownloadsFooter
     /// 1 pt right border or seam outline as a layer-backed strip so SidebarView needs no IOSurface.
     private let seam = PassiveFlatView()
@@ -32,7 +35,14 @@ final class SidebarView: FlatView, NSOutlineViewDataSource, NSOutlineViewDelegat
 
     var tree: TabTree { owner.tree }
     private let paletteHeader = SidebarPaletteHeader()
-    var paletteHeaderVisible = false { didSet { paletteHeader.isHidden = !paletteHeaderVisible; needsLayout = true } }
+    var paletteHeaderVisible = false {
+        didSet {
+            guard paletteHeaderVisible != oldValue else { return }
+            paletteHeader.isHidden = !paletteHeaderVisible
+            updatePaletteHeader()
+            needsLayout = true
+        }
+    }
     var siteButtonRectOnScreen: NSRect { paletteHeader.siteButtonRectOnScreen }
 
     var style: Style { owner.style }
@@ -76,25 +86,39 @@ final class SidebarView: FlatView, NSOutlineViewDataSource, NSOutlineViewDelegat
         scroll.scrollerStyle = .overlay
         scroll.owner = owner
         paletteHeader.owner = owner
-        for v: NSView in [seam, paletteHeader, favorites, strip, pinned, scroll, footer] { addSubview(v) }
+        paletteHeader.isHidden = true
+        newTab.text = "New Tab"
+        newTab.toolTip = "New Tab"
+        newTab.isHidden = true
+        newTab.action = { [weak owner] in owner?.newTab() }
+        for v: NSView in [seam, paletteHeader, favorites, strip, pinned, scroll, newTab, footer] { addSubview(v) }
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self))
         applyStyle(reload: false)
     }
 
     required init?(coder: NSCoder) { fatalError() }
     func updateOutline(color: NSColor, width: CGFloat, visible: Bool) {
+        if outlineWidth != width || outlineVisible != visible { needsLayout = true }
         outlineColorOverride = color
         outlineWidth = width
         outlineVisible = visible
         seam.fill = visible ? color : style.border
-        needsLayout = true
     }
 
     func applyStyle(reload shouldReload: Bool = true) {
-        fill = style.sidebar
+        // Peeking puts a live page behind the sidebar. Give glass the same backing as when pinned.
+        fill = style.glass ? style.base : style.sidebar
+        setMaterial(style.glass, tint: style.sidebar.withAlphaComponent(0.68), radius: 0)
         seam.fill = outlineVisible ? (outlineColorOverride ?? style.border) : style.border
         outline.indentationPerLevel = style.indent
+        newTab.image = style.symbol("plus")
+        newTab.leadingImageInset = style.smallRadius > 0 ? 7 : 8
+        newTab.font = style.ui
+        newTab.tint = style.secondary
+        newTab.hoverFill = style.rowHover
+        newTab.cornerRadius = style.smallRadius
         footer.applyStyle()
-        paletteHeader.applyStyle()
+        updatePaletteHeader()
         needsLayout = true
         if shouldReload { reload() }
     }
@@ -104,8 +128,9 @@ final class SidebarView: FlatView, NSOutlineViewDataSource, NSOutlineViewDelegat
         let seamW = outlineVisible ? outlineWidth : 1
         seam.frame = NSRect(x: bounds.width - seamW, y: 0, width: seamW, height: bounds.height)
         let w = bounds.width - 1
-        let headerH: CGFloat = paletteHeaderVisible ? SidebarPaletteHeader.height : 0
+        let headerH: CGFloat = paletteHeaderVisible ? paletteHeader.height(for: w) : 0
         paletteHeader.frame = NSRect(x: 0, y: 0, width: w, height: headerH)
+        if paletteHeaderVisible { paletteHeader.needsLayout = true }
         let top = headerH
         let fh: CGFloat = footer.isHidden ? 0 : 24
         footer.frame = NSRect(x: 0, y: bounds.height - fh, width: w, height: fh)
@@ -113,7 +138,7 @@ final class SidebarView: FlatView, NSOutlineViewDataSource, NSOutlineViewDelegat
         let stripAtBottom = selector == .bottom
         let stripH: CGFloat = selector == .hidden ? 0 : 28
         strip.isHidden = selector == .hidden
-        let favoritesH: CGFloat = owner.browser.settings.tabs.favorites && !owner.browser.bookmarks.favorites().isEmpty ? 28 : 0
+        let favoritesH: CGFloat = owner.browser.settings.tabs.favorites && !owner.browser.favoriteBookmarks.isEmpty ? 28 : 0
         favorites.isHidden = favoritesH == 0
         favorites.frame = NSRect(x: 0, y: top, width: w, height: favoritesH)
         let selectorY = top + favoritesH
@@ -124,24 +149,73 @@ final class SidebarView: FlatView, NSOutlineViewDataSource, NSOutlineViewDelegat
         let treeY = pinnedY + ph
         scroll.frame = NSRect(x: 0, y: treeY, width: w, height: max(0, bounds.height - treeY - fh - stripH * (stripAtBottom ? 1 : 0)))
         outline.tableColumns.first?.width = scroll.contentSize.width
+        layoutNewTab()
     }
 
-    override func updateTrackingAreas() {
-        trackingAreas.forEach(removeTrackingArea)
-        addTrackingArea(NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self))
+    // Track the whole empty area, but only the first row is a button. Leave the rest to
+    // the outline for drops, double-clicks and context menus.
+    private func layoutNewTab() {
+        let count = outline.numberOfRows
+        let bottom = count == 0 ? 0 : outline.rect(ofRow: count - 1).maxY
+        let remaining = scroll.frame.height - bottom
+        let space = NSRect(x: scroll.frame.minX, y: scroll.frame.minY + bottom,
+                           width: scroll.frame.width, height: max(0, remaining))
+        guard remaining >= style.row else {
+            if let belowTabs { removeTrackingArea(belowTabs); self.belowTabs = nil }
+            newTab.isHidden = true
+            return
+        }
+        let inset: CGFloat = style.smallRadius > 0 ? 5 : 0
+        newTab.frame = NSRect(x: space.minX, y: space.minY, width: space.width, height: style.row)
+            .insetBy(dx: inset, dy: inset > 0 ? 1 : 0)
+        if belowTabs?.rect == space { return }
+        if let belowTabs { removeTrackingArea(belowTabs) }
+        if let window, window.isKeyWindow {
+            newTab.isHidden = !space.contains(convert(window.mouseLocationOutsideOfEventStream, from: nil))
+        } else {
+            newTab.isHidden = true
+        }
+        let area = NSTrackingArea(rect: space, options: [.mouseEnteredAndExited, .activeInKeyWindow], owner: self)
+        belowTabs = area
+        addTrackingArea(area)
     }
 
-    override func mouseEntered(with event: NSEvent) { onEnter?() }
-    override func mouseExited(with event: NSEvent) { onExit?() }
+    override func mouseEntered(with event: NSEvent) {
+        if event.trackingArea === belowTabs { newTab.isHidden = false } else { onEnter?() }
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        if event.trackingArea === belowTabs { newTab.isHidden = true } else { onExit?() }
+    }
 
     // MARK: Reload
 
+    func tabAppearanceChanged() {
+        updatePreviews()
+        pinned.needsDisplay = true
+        favorites.needsDisplay = true
+        outline.enumerateAvailableRowViews { row, _ in
+            if let cell = row.view(atColumn: 0) as? TabCell, let node = cell.node, !node.isFolder {
+                self.configure(cell, node)
+            }
+        }
+    }
+
+    private func updatePreviews() {
+        preview?.cancel()
+        if owner.browser.settings.tabs.hoverPreviews != (preview != nil) {
+            preview = owner.browser.settings.tabs.hoverPreviews ? TabPreview(owner: owner) : nil
+            pinned.updateTrackingAreas()
+        }
+    }
+
     func reload() {
+        updatePreviews()
         favorites.needsDisplay = true
         strip.needsDisplay = true
         pinned.needsDisplay = true
         needsLayout = true
-        paletteHeader.applyStyle()
+        updatePaletteHeader()
         guard renaming == nil else { return }
         syncing = true
         outline.reloadData()
@@ -171,14 +245,13 @@ final class SidebarView: FlatView, NSOutlineViewDataSource, NSOutlineViewDelegat
     /// After a tab switch with no structural change since the last reload: restyle the two rows and
     /// move the selection instead of rebuilding every row. Anything else takes the full reload.
     func activeChanged(from previous: TabNode?) {
+        preview?.cancel()
         guard renaming == nil, syncedTree === tree, syncedRevision == TabTree.revision,
               let a = owner.active?.node else { reload(); return }
         let row = outline.row(forItem: a)
         guard row >= 0 || tree.isPinned(a) else { reload(); return }
-        favorites.needsDisplay = true
-        strip.needsDisplay = true
-        pinned.needsDisplay = true
-        paletteHeader.applyStyle()
+        if tree.isPinned(a) || previous.map(tree.isPinned) == true { pinned.needsDisplay = true }
+        updatePaletteHeader()
         if let previous, previous !== a { reload(node: previous) }
         reload(node: a)
         if row < 0 {
@@ -193,15 +266,16 @@ final class SidebarView: FlatView, NSOutlineViewDataSource, NSOutlineViewDelegat
     }
 
     func reload(node: TabNode) {
+        preview?.changed(node)
         let row = outline.row(forItem: node)
         if row >= 0, renaming == nil {
             if let cell = outline.view(atColumn: 0, row: row, makeIfNecessary: false) as? TabCell { configure(cell, node) }
             (outline.rowView(atRow: row, makeIfNecessary: false) as? TabRowView).map { configure($0, node) }
-        } else {
+        } else if tree.isPinned(node) {
             pinned.needsDisplay = true
         }
     }
-    func updatePaletteHeader() { paletteHeader.applyStyle() }
+    func updatePaletteHeader() { if paletteHeaderVisible { paletteHeader.applyStyle() } }
 
     func updateFooter() {
         let was = footer.isHidden
@@ -323,20 +397,17 @@ final class SidebarView: FlatView, NSOutlineViewDataSource, NSOutlineViewDelegat
         rv.style = style
         rv.isActiveTab = owner.active?.node === n
         rv.isSplitPartner = !rv.isActiveTab && owner.isSplitMember(n)
-        let c = owner.container(for: n)
-        rv.containerColor = !n.isFolder && n.containerID != nil && c.id != owner.workspace.containerID
-            ? style.workspaceColor(c.color) : nil
         rv.needsDisplay = true
     }
 
     func configure(_ cell: TabCell, _ n: TabNode) {
         let s = style
         cell.node = n
-        cell.title.font = s.ui
+        cell.title.font = owner.active?.node === n ? s.emphasis : s.ui
         cell.badge.font = s.monoSmall
         cell.badge.textColor = s.secondary
         cell.close.tint = s.secondary
-        cell.close.hoverFill = s.selected
+        cell.close.hoverFill = s.primary.withAlphaComponent(0.12)
         cell.close.cornerRadius = s.tinyRadius
         cell.close.image = s.symbol("xmark", size: 9, weight: .semibold)
         if n.isFolder {
@@ -344,23 +415,37 @@ final class SidebarView: FlatView, NSOutlineViewDataSource, NSOutlineViewDelegat
             cell.title.textColor = s.secondary
             cell.icon.image = s.symbol("folder", tint: s.secondary)
             cell.icon.alphaValue = 1
-            let count = n.subtree.filter { !$0.isFolder }.count
-            cell.badge.stringValue = n.collapsed && count > 0 ? "\(count)" : ""
+            let count = n.collapsed ? n.descendantCount(tabsOnly: true) : 0
+            cell.badge.stringValue = count > 0 ? "\(count)" : ""
             cell.audio.isHidden = true
         } else {
             let t = owner.liveTab(n)
-            cell.title.stringValue = t?.displayTitle ?? (n.title.isEmpty ? n.url.map(Omnibox.display) ?? "New Tab" : n.title)
+            cell.title.stringValue = owner.titleForTab(n, live: t)
             let loaded = t?.isLoaded == true || owner.active?.node === n
             cell.title.textColor = loaded ? s.primary : s.muted
-            let internalPage = n.url?.scheme == InternalPages.scheme
-            cell.icon.image = t?.favicon ?? Tab.storedFavicon(for: n.url)
-                ?? (internalPage ? s.symbol("square.fill", size: 10, tint: s.accent)
-                    : s.symbol(n.url == nil ? "plus.square.dashed" : "globe", tint: s.muted))
-            cell.icon.alphaValue = loaded ? 1 : 0.55
-            cell.badge.stringValue = n.collapsed && !n.children.isEmpty ? "\(n.subtree.count - 1)" : ""
+            cell.icon.image = s.siteIcon(for: n.url, tab: t)
+            cell.icon.alphaValue = loaded ? 1 : s.inactiveIconAlpha
+            if owner.browser.settings.tabs.siteIcons == .favicons {
+                Tab.warmFavicon(for: n.url) { [weak cell, weak n, weak self] in
+                    guard let self, let cell, let n, cell.node === n else { return }
+                    cell.icon.image = self.style.siteIcon(for: n.url, tab: self.owner.liveTab(n))
+                    if self.owner.active?.node === n { self.owner.navBar.update() }
+                }
+            }
+            cell.badge.stringValue = n.collapsed && !n.children.isEmpty ? "\(n.descendantCount(tabsOnly: false))" : ""
+            if let id = n.containerID, id != owner.workspace.containerID, let container = owner.browser.workspaces.container(id) {
+                if cell.badge.stringValue.isEmpty { cell.badge.stringValue = "●" }
+                cell.badge.textColor = s.workspaceColor(container.color)
+            }
             let muted = t?.muted ?? false
             cell.audio.isHidden = !muted && !(t?.isPlaying ?? false)
-            cell.audio.image = s.symbol(muted ? "speaker.slash" : "speaker.wave.2", size: 10, tint: s.muted)
+            if !cell.audio.isHidden {
+                cell.audio.image = s.symbol(muted ? "speaker.slash" : "speaker.wave.2", size: 10)
+                cell.audio.tint = s.secondary
+                cell.audio.hoverFill = cell.close.hoverFill
+                cell.audio.cornerRadius = s.tinyRadius
+                cell.audio.toolTip = muted ? "Unmute tab (⌥ mutes other tabs)" : "Mute tab (⌥ mutes other tabs)"
+            }
         }
         cell.needsLayout = true
     }
@@ -368,6 +453,7 @@ final class SidebarView: FlatView, NSOutlineViewDataSource, NSOutlineViewDelegat
     func outlineViewItemDidExpand(_ notification: Notification) {
         guard !syncing, let n = notification.userInfo?["NSObject"] as? TabNode else { return }
         n.collapsed = false
+        needsLayout = true
         reload(node: n)
         owner.browser.markSessionDirty()
     }
@@ -375,6 +461,7 @@ final class SidebarView: FlatView, NSOutlineViewDataSource, NSOutlineViewDelegat
     func outlineViewItemDidCollapse(_ notification: Notification) {
         guard !syncing, let n = notification.userInfo?["NSObject"] as? TabNode else { return }
         n.collapsed = true
+        needsLayout = true
         reload(node: n)
         owner.browser.markSessionDirty()
     }
@@ -433,6 +520,7 @@ final class SidebarView: FlatView, NSOutlineViewDataSource, NSOutlineViewDelegat
     // MARK: Context menu
 
     func menuNeedsUpdate(_ menu: NSMenu) {
+        preview?.cancel()
         menu.removeAllItems()
         let row = outline.clickedRow
         guard row >= 0, let n = outline.item(atRow: row) as? TabNode else {
@@ -556,10 +644,15 @@ final class TabOutlineView: NSOutlineView {
 
     private var roundedRows: Bool { (sidebar?.style.smallRadius ?? 0) > 0 }
 
+    // Leave room for disclosure, favicon and both trailing actions at deep nesting levels.
+    private func indent(at row: Int, width: CGFloat) -> CGFloat {
+        min(CGFloat(level(forRow: row)) * indentationPerLevel, max(0, width - 100))
+    }
+
     override func frameOfOutlineCell(atRow row: Int) -> NSRect {
         guard row >= 0, row < numberOfRows, let item = item(atRow: row), isExpandable(item) else { return .zero }
         let rowRect = rect(ofRow: row)
-        let indentX = CGFloat(level(forRow: row)) * indentationPerLevel
+        let indentX = indent(at: row, width: rowRect.width)
         let baseX: CGFloat = roundedRows ? 8 : 4
         return NSRect(x: baseX + indentX, y: rowRect.minY, width: 12, height: rowRect.height)
     }
@@ -567,7 +660,7 @@ final class TabOutlineView: NSOutlineView {
     override func frameOfCell(atColumn column: Int, row: Int) -> NSRect {
         guard column == 0, row >= 0, row < numberOfRows else { return super.frameOfCell(atColumn: column, row: row) }
         let rowRect = rect(ofRow: row)
-        let indentX = CGFloat(level(forRow: row)) * indentationPerLevel
+        let indentX = indent(at: row, width: rowRect.width)
         let expandable = item(atRow: row).map { isExpandable($0) } ?? false
         let baseX: CGFloat = roundedRows ? (expandable ? 21 : 12) : (expandable ? 17 : 8)
         let x = baseX + indentX
@@ -582,13 +675,15 @@ final class TabRowView: NSTableRowView {
     var isActiveTab = false
     /// The other visible pane of a split: shown, not focused.
     var isSplitPartner = false
-    var containerColor: NSColor?
     private var hovering = false {
-        didSet { (view(atColumn: 0) as? TabCell)?.hovering = hovering; needsDisplay = true }
+        didSet {
+            guard hovering != oldValue else { return }
+            (view(atColumn: 0) as? TabCell)?.hovering = hovering
+            needsDisplay = true
+        }
     }
 
-    /// AppKit's emphasis means "the tree has the keyboard": instead of its blue fill, a keyboard row other than
-    /// the active tab (which has its own accent bar) gets an accent outline, so the arrow keys show where they are.
+    /// Show the tree's keyboard selection independently of the active tab's fill.
     private var keyboardFocus = false { didSet { if keyboardFocus != oldValue { needsDisplay = true } } }
     override var isEmphasized: Bool { get { false } set { keyboardFocus = newValue } }
 
@@ -597,29 +692,31 @@ final class TabRowView: NSTableRowView {
         addTrackingArea(NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self))
     }
 
-    override func mouseEntered(with event: NSEvent) { hovering = true }
-    override func mouseExited(with event: NSEvent) { hovering = false }
+    override func mouseEntered(with event: NSEvent) {
+        hovering = true
+        if let cell = view(atColumn: 0) as? TabCell, let node = cell.node {
+            cell.sidebar?.preview?.hover(node, in: self, rect: bounds)
+        }
+    }
+    override func mouseExited(with event: NSEvent) {
+        hovering = false
+        (view(atColumn: 0) as? TabCell)?.sidebar?.preview?.cancel(from: self)
+    }
 
     override func drawBackground(in dirtyRect: NSRect) {
-        guard let s = style else { return }
-        let bar = isActiveTab ? s.accent : (containerColor ?? (isSplitPartner ? s.muted : nil))
-        let fill: NSColor? = (isActiveTab || isSplitPartner) ? s.selected : hovering ? s.raised : nil
-        if fill != nil || bar != nil {
-            fillRowPill(bounds, fill: fill, bar: bar, radius: s.smallRadius)
+        // AppKit calls drawSelection separately. Never composite a translucent row twice.
+        guard !isSelected, let s = style else { return }
+        if isActiveTab {
+            s.drawSelectedRow(bounds)
+        } else if isSplitPartner {
+            fillRowPill(bounds, fill: s.rowPartner, radius: s.smallRadius)
+        } else if hovering {
+            fillRowPill(bounds, fill: s.rowHover, radius: s.smallRadius)
         }
     }
 
     override func drawSelection(in dirtyRect: NSRect) {
-        guard let s = style else { return }
-        if isActiveTab { drawBackground(in: dirtyRect); return }
-        fillRowPill(bounds, fill: s.raised, bar: containerColor ?? s.border, radius: s.smallRadius)
-        if keyboardFocus {
-            s.accent.setStroke()
-            let r = s.smallRadius > 0 ? bounds.insetBy(dx: 5.5, dy: 1.5) : bounds.insetBy(dx: 0.5, dy: 0.5)
-            let cr = s.smallRadius > 0 ? max(0, s.smallRadius - 0.5) : 0
-            let path = cr > 0 ? NSBezierPath(roundedRect: r, xRadius: cr, yRadius: cr) : NSBezierPath(rect: r)
-            path.stroke()
-        }
+        style?.drawSelectedRow(bounds, focused: keyboardFocus)
     }
 }
 
@@ -630,9 +727,23 @@ final class TabCell: NSTableCellView {
     let icon = NSImageView()
     let title = NSTextField(labelWithString: "")
     let badge = NSTextField(labelWithString: "")
-    let audio = NSImageView()
+    let audio = GlyphButton(size: 18)
     let close = GlyphButton(size: 16)
-    var hovering = false { didSet { needsLayout = true } }
+    var hovering = false {
+        didSet {
+            guard hovering != oldValue else { return }
+            if !audio.isHidden && badge.stringValue.isEmpty {
+                close.isHidden = !hovering
+            } else {
+                needsLayout = true
+            }
+        }
+    }
+
+    // Pinned rows share the speaker column, including their click and VoiceOver frames.
+    static func speakerFrame(in row: NSRect, trail: CGFloat) -> NSRect {
+        NSRect(x: row.maxX - trail - 38, y: row.midY - 9, width: 18, height: 18)
+    }
 
     init() {
         super.init(frame: .zero)
@@ -648,6 +759,10 @@ final class TabCell: NSTableCellView {
         for v: NSView in [icon, title, badge, audio, close] { addSubview(v) }
         textField = title
         imageView = icon
+        audio.action = { [weak self] in
+            guard let self, let node, let owner = sidebar?.owner, let tab = owner.liveTab(node) else { return }
+            owner.toggleAudio(tab, others: NSEvent.modifierFlags.contains(.option))
+        }
         close.action = { [weak self] in
             MainActor.assumeIsolated {
                 guard let self, let n = self.node, let o = self.sidebar?.owner else { return }
@@ -659,6 +774,12 @@ final class TabCell: NSTableCellView {
 
     required init?(coder: NSCoder) { fatalError() }
 
+    override func prepareForReuse() {
+        super.prepareForReuse()
+        hovering = false
+        node = nil
+    }
+
     override func layout() {
         super.layout()
         let h = bounds.height
@@ -666,27 +787,31 @@ final class TabCell: NSTableCellView {
         // Pill insets by 5 pt on each side when rounded, so trail = 10 leaves 5 pt inside the pill
         // (matching the 3 pt vertical button inset and keeping the × glyph optically balanced with the favicon).
         let trail: CGFloat = rounded ? 10 : 6
-        icon.frame = NSRect(x: 0, y: (h - 14) / 2, width: 14, height: 14)
+        icon.frame = NSRect(x: 0, y: (h - 16) / 2, width: 16, height: 16)
         close.isHidden = !hovering
         badge.isHidden = hovering || badge.stringValue.isEmpty
-        var cursor = bounds.width - trail
-        if hovering {
-            close.frame = NSRect(x: cursor - 16, y: (h - 16) / 2, width: 16, height: 16)
-            cursor = close.frame.minX - 4
-        } else if !badge.isHidden {
+        // Reserve the same close target even before hover on a playing or muted tab.
+        // Neither action moves under the pointer as playback starts and stops.
+        let right = bounds.width - trail
+        close.frame = NSRect(x: right - 16, y: (h - 16) / 2, width: 16, height: 16)
+        var cursor = hovering ? close.frame.minX - 4 : right
+        if !audio.isHidden {
+            audio.frame = Self.speakerFrame(in: bounds, trail: trail)
+            cursor = audio.frame.minX - 4
+        }
+        if !badge.isHidden {
             let bw = min(30, ceil(badge.intrinsicContentSize.width))
             let bh = ceil(badge.intrinsicContentSize.height)
-            badge.frame = NSRect(x: cursor - bw, y: (h - bh) / 2, width: bw, height: bh)
-            cursor = badge.frame.minX - 4
-        }
-        if !audio.isHidden {
-            audio.frame = NSRect(x: cursor - 12, y: (h - 12) / 2, width: 12, height: 12)
-            cursor = audio.frame.minX - 4
+            // A short count or container dot fits in the vacant close slot.
+            let end = !audio.isHidden && bw <= 16 ? right : cursor
+            badge.isHidden = end - bw < 20
+            badge.frame = NSRect(x: end - bw, y: (h - bh) / 2, width: bw, height: bh)
+            if !badge.isHidden { cursor = min(cursor, badge.frame.minX - 4) }
         }
         let hasTrailing = hovering || !badge.isHidden || !audio.isHidden
         let titleMaxX = hasTrailing ? cursor - 2 : bounds.width - trail
         let th = ceil(title.intrinsicContentSize.height)
-        title.frame = NSRect(x: 20, y: (h - th) / 2, width: max(0, titleMaxX - 20), height: th)
+        title.frame = NSRect(x: 22, y: (h - th) / 2, width: max(0, titleMaxX - 22), height: th)
     }
 }
 
@@ -697,6 +822,7 @@ final class SidebarScrollView: NSScrollView {
     private var fired = false
 
     override func scrollWheel(with event: NSEvent) {
+        owner?.sidebar?.preview?.cancel()
         let horizontal = abs(event.scrollingDeltaX) > abs(event.scrollingDeltaY) * 1.5
         if event.phase == .began { accum = 0; fired = false }
         guard horizontal || (accum != 0 && event.phase != .began) else { super.scrollWheel(with: event); return }
@@ -716,7 +842,7 @@ final class SidebarScrollView: NSScrollView {
 final class WorkspaceStrip: NSView, NSViewToolTipOwner {
     unowned let owner: BrowserWindowController
     private var dropIndex: Int?
-    private let size: CGFloat = 12, gap: CGFloat = 6, left: CGFloat = 8
+    private let size: CGFloat = 12, gap: CGFloat = 7, left: CGFloat = 11
 
     init(owner: BrowserWindowController) {
         self.owner = owner
@@ -744,32 +870,23 @@ final class WorkspaceStrip: NSView, NSViewToolTipOwner {
             let all = workspaces
             let cr = s.tinyRadius
             for (i, w) in all.enumerated() {
-                let r = rect(i)
+                let r = rect(i).insetBy(dx: 1, dy: 1)
                 let active = w.id == owner.workspaceID
-                s.workspaceColor(w.color).withAlphaComponent(active || dropIndex == i ? 1 : 0.45).setFill()
+                s.workspaceColor(w.color).withAlphaComponent(active || dropIndex == i ? 1 : 0.72).setFill()
                 if cr > 0 { NSBezierPath(roundedRect: r, xRadius: cr, yRadius: cr).fill() } else { r.fill() }
                 if active || dropIndex == i {
-                    s.primary.setStroke()
-                    let ring = r.insetBy(dx: -1.5, dy: -1.5)
+                    s.secondary.setStroke()
+                    let ring = r.insetBy(dx: -2, dy: -2)
                     let p = cr > 0 ? NSBezierPath(roundedRect: ring, xRadius: cr + 1, yRadius: cr + 1) : NSBezierPath(rect: ring)
                     p.lineWidth = 1
                     p.stroke()
                 }
             }
             let box = rect(all.count)
-            s.muted.setStroke()
-            let boxRect = box.insetBy(dx: 0.5, dy: 0.5)
-            (cr > 0 ? NSBezierPath(roundedRect: boxRect, xRadius: max(0, cr - 0.5), yRadius: max(0, cr - 0.5)) : NSBezierPath(rect: boxRect)).stroke()
-            // "+" glyph centred in the new-workspace square.
-            let plus = NSBezierPath()
-            let mid = box.minX + box.width / 2, midY = box.minY + box.height / 2, arm: CGFloat = 3
-            plus.move(to: NSPoint(x: mid - arm, y: midY)); plus.line(to: NSPoint(x: mid + arm, y: midY))
-            plus.move(to: NSPoint(x: mid, y: midY - arm)); plus.line(to: NSPoint(x: mid, y: midY + arm))
-            plus.lineWidth = 1
-            s.secondary.setStroke()
-            plus.stroke()
+            s.symbol("plus", size: 11, tint: s.secondary)?.draw(in: box, from: .zero,
+                operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
             let name = owner.workspace.name
-            let attrs: [NSAttributedString.Key: Any] = [.font: s.monoSmall, .foregroundColor: s.secondary]
+            let attrs: [NSAttributedString.Key: Any] = [.font: s.uiSmall, .foregroundColor: s.secondary]
             let x = rect(all.count).maxX + 10
             let size = (name as NSString).size(withAttributes: attrs)
             if bounds.width - x - 6 > 20 {
@@ -801,14 +918,6 @@ final class WorkspaceStrip: NSView, NSViewToolTipOwner {
             menu.addItem(ClosureMenuItem("Edit Spaces…") { o.openInternal(InternalPages.url("spaces")) })
             NSMenu.popUpContextMenu(menu, with: event, for: self)
         }
-    }
-
-    override func mouseMoved(with event: NSEvent) {}
-
-    override func updateTrackingAreas() {
-        trackingAreas.forEach(removeTrackingArea)
-        addTrackingArea(NSTrackingArea(rect: bounds, options: [.mouseMoved, .activeInKeyWindow, .inVisibleRect, .cursorUpdate],
-                                       owner: self))
     }
 
     func view(_ view: NSView, stringForToolTip tag: NSView.ToolTipTag, point: NSPoint, userData data: UnsafeMutableRawPointer?) -> String {
@@ -901,35 +1010,47 @@ final class PinnedRows: NSView, NSViewToolTipOwner {
         nodes.indices.first { rect($0).contains(p) }.map { nodes[$0] }
     }
 
+    private func speaker(_ row: NSRect) -> NSRect {
+        let trail: CGFloat = owner.style.smallRadius > 0 ? 10 : 6
+        return TabCell.speakerFrame(in: row, trail: trail)
+    }
+
     override func draw(_ dirtyRect: NSRect) {
         MainActor.assumeIsolated {
             guard !nodes.isEmpty else { return }
             let s = owner.style
             for (i, n) in nodes.enumerated() {
                 let r = rect(i)
+                guard r.intersects(dirtyRect) else { continue }
                 let t = owner.liveTab(n)
                 let active = owner.active?.node === n
-                if active {
-                    fillRowPill(r, fill: s.selected, bar: s.accent, radius: s.smallRadius)
-                }
+                if active { s.drawSelectedRow(r) }
                 let rounded = s.smallRadius > 0
                 let leftX: CGFloat = rounded ? 12 : 8
                 let trail: CGFloat = rounded ? 10 : 6
                 let loaded = t?.isLoaded == true || active
-                let img = t?.favicon ?? Tab.storedFavicon(for: n.url) ?? s.symbol("globe", tint: s.muted)
-                img?.draw(in: NSRect(x: leftX, y: r.midY - 7, width: 14, height: 14), from: .zero, operation: .sourceOver,
-                          fraction: loaded ? 1 : 0.55, respectFlipped: true, hints: nil)
-                let attrs: [NSAttributedString.Key: Any] = [.font: s.ui, .foregroundColor: loaded ? s.primary : s.muted]
+                let img = s.siteIcon(for: n.url, tab: t)
+                img?.draw(in: NSRect(x: leftX, y: r.midY - 8, width: 16, height: 16), from: .zero, operation: .sourceOver,
+                          fraction: loaded ? 1 : s.inactiveIconAlpha,
+                          respectFlipped: true, hints: nil)
+                if owner.browser.settings.tabs.siteIcons == .favicons {
+                    Tab.warmFavicon(for: n.url) { [weak self, weak n] in
+                        guard let self, let n else { return }
+                        self.setNeedsDisplay(r)
+                        if self.owner.active?.node === n { self.owner.navBar.update() }
+                    }
+                }
+                let attrs: [NSAttributedString.Key: Any] = [.font: active ? s.emphasis : s.ui, .foregroundColor: loaded ? s.primary : s.muted]
                 let title = self.title(n, t) as NSString
                 let th = ceil(title.size(withAttributes: attrs).height)
                 var titleRight: CGFloat = trail
                 if let t, t.muted || t.isPlaying,
                    let glyph = s.symbol(t.muted ? "speaker.slash" : "speaker.wave.2", size: 10, tint: s.muted) {
-                    glyph.draw(in: NSRect(x: r.maxX - trail - 12, y: r.midY - 6, width: 12, height: 12), from: .zero,
+                    glyph.draw(in: speaker(r).insetBy(dx: 3, dy: 3), from: .zero,
                                operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
-                    titleRight = trail + 18
+                    titleRight = r.maxX - speaker(r).minX + 6
                 }
-                let titleX = leftX + 20
+                let titleX = leftX + 22
                 title.draw(with: NSRect(x: titleX, y: r.midY - th / 2, width: max(0, r.width - titleX - titleRight), height: th),
                            options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], attributes: attrs)
             }
@@ -938,10 +1059,33 @@ final class PinnedRows: NSView, NSViewToolTipOwner {
         }
     }
 
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        trackingAreas.filter { $0.owner === self }.forEach(removeTrackingArea)
+        guard owner.browser.settings.tabs.hoverPreviews else { return }
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited,
+            .inVisibleRect, .activeInKeyWindow], owner: self))
+    }
+
+    override func mouseEntered(with event: NSEvent) { mouseMoved(with: event) }
+    override func mouseMoved(with event: NSEvent) {
+        guard let preview = owner.sidebar?.preview else { return }
+        let point = convert(event.locationInWindow, from: nil)
+        let i = Int(floor((point.y - 2) / rowHeight))
+        if nodes.indices.contains(i) { preview.hover(nodes[i], in: self, rect: rect(i)) }
+        else { preview.cancel() }
+    }
+    override func mouseExited(with event: NSEvent) { owner.sidebar?.preview?.cancel(from: self) }
+
     override func mouseDown(with event: NSEvent) {
         MainActor.assumeIsolated {
-            guard let n = node(at: convert(event.locationInWindow, from: nil)) else { return }
-            owner.activate(owner.tab(n))
+            owner.sidebar?.preview?.cancel()
+            let point = convert(event.locationInWindow, from: nil)
+            guard let i = nodes.indices.first(where: { rect($0).contains(point) }) else { return }
+            let tab = owner.tab(nodes[i])
+            if (tab.muted || tab.isPlaying) && speaker(rect(i)).contains(point) {
+                owner.toggleAudio(tab, others: event.modifierFlags.contains(.option))
+            } else { owner.activate(tab) }
         }
     }
 
@@ -955,6 +1099,7 @@ final class PinnedRows: NSView, NSViewToolTipOwner {
     override func rightMouseDown(with event: NSEvent) {
         MainActor.assumeIsolated {
             guard let n = node(at: convert(event.locationInWindow, from: nil)), let sb = owner.sidebar else { return }
+            sb.preview?.cancel()
             let menu = NSMenu()
             sb.contextMenu(for: n, selection: [n], into: menu)
             NSMenu.popUpContextMenu(menu, with: event, for: self)
@@ -962,7 +1107,12 @@ final class PinnedRows: NSView, NSViewToolTipOwner {
     }
 
     func view(_ view: NSView, stringForToolTip tag: NSView.ToolTipTag, point: NSPoint, userData data: UnsafeMutableRawPointer?) -> String {
-        node(at: point).map { owner.tab($0).displayTitle } ?? ""
+        guard let i = nodes.indices.first(where: { rect($0).contains(point) }) else { return "" }
+        let node = nodes[i], tab = owner.liveTab(node)
+        if let tab, (tab.muted || tab.isPlaying) && speaker(rect(i)).contains(point) {
+            return tab.muted ? "Unmute tab (⌥ mutes other tabs)" : "Mute tab (⌥ mutes other tabs)"
+        }
+        return owner.sidebar?.preview != nil && owner.active?.node !== node ? "" : title(node, tab)
     }
 
     override func layout() {
@@ -991,6 +1141,13 @@ final class PinnedRows: NSView, NSViewToolTipOwner {
                 return true
             }
             e.place(rect(i), in: self)
+            if let tab = o.liveTab(n), tab.muted || tab.isPlaying {
+                let audio = PressableElement(.button, tab.muted ? "Unmute tab" : "Mute tab", in: self)
+                audio.setAccessibilityParent(e)
+                audio.setAccessibilityFrameInParentSpace(speaker(rect(i)).offsetBy(dx: 0, dy: -rect(i).minY))
+                audio.press = { [weak tab] in tab?.toggleMute(); return tab != nil }
+                e.setAccessibilityChildren([audio])
+            }
             return e
         }
         axRows = rows
@@ -998,7 +1155,7 @@ final class PinnedRows: NSView, NSViewToolTipOwner {
     }
 
     private func title(_ n: TabNode, _ t: Tab?) -> String {
-        t?.displayTitle ?? (n.title.isEmpty ? n.url.map(Omnibox.display) ?? "New Tab" : n.title)
+        owner.titleForTab(n, live: t)
     }
 
     override func draggingUpdated(_ sender: any NSDraggingInfo) -> NSDragOperation { .move }
@@ -1021,7 +1178,7 @@ final class FavoriteStrip: NSView, NSViewToolTipOwner {
     required init?(coder: NSCoder) { fatalError() }
     override var isFlipped: Bool { true }
 
-    private var bookmarks: [Bookmark] { owner.browser.bookmarks.favorites() }
+    private var bookmarks: [Bookmark] { owner.browser.favoriteBookmarks }
     private func rect(_ i: Int) -> NSRect { NSRect(x: 6 + CGFloat(i) * 26, y: 2, width: 24, height: 24) }
     private func index(at p: NSPoint) -> Int? {
         let items = bookmarks
@@ -1033,9 +1190,14 @@ final class FavoriteStrip: NSView, NSViewToolTipOwner {
             let style = owner.style
             for (index, bookmark) in bookmarks.enumerated() {
                 let r = rect(index)
-                let image = bookmark.url.flatMap(URL.init(string:)).flatMap(Tab.storedFavicon(for:))
-                    ?? style.symbol("bookmark", tint: style.secondary)
-                image?.draw(in: NSRect(x: r.midX - 7, y: r.midY - 7, width: 14, height: 14),
+                if r.minX >= dirtyRect.maxX { break }
+                guard r.intersects(dirtyRect) else { continue }
+                let url = bookmark.url.flatMap(URL.init(string:))
+                let image = style.siteIcon(for: url)
+                if owner.browser.settings.tabs.siteIcons == .favicons {
+                    Tab.warmFavicon(for: url) { [weak self] in self?.setNeedsDisplay(r) }
+                }
+                image?.draw(in: NSRect(x: r.midX - 8, y: r.midY - 8, width: 16, height: 16),
                             from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
             }
         }
@@ -1182,6 +1344,7 @@ final class DownloadsFooter: FlatView {
     unowned let owner: BrowserWindowController
     private let text = NSTextField(labelWithString: "")
     private let bar = FlatView()
+    private let statusIcon = NSImageView()
     private var flashUntil = Date.distantPast
     private var lastActive = 0
 
@@ -1189,6 +1352,7 @@ final class DownloadsFooter: FlatView {
         self.owner = owner
         super.init(frame: .zero)
         addSubview(text)
+        addSubview(statusIcon)
         addSubview(bar)
         isHidden = true
     }
@@ -1198,10 +1362,10 @@ final class DownloadsFooter: FlatView {
     func applyStyle() {
         MainActor.assumeIsolated {
             let s = owner.style
-            fill = s.sidebar
+            fill = nil
             borderColor = s.border
             edges = .top
-            text.font = s.monoSmall
+            text.font = s.uiSmall
             bar.fill = s.accent
         }
     }
@@ -1216,14 +1380,21 @@ final class DownloadsFooter: FlatView {
             if !active.isEmpty {
                 let got = active.map(\.received).reduce(0, +), total = active.map(\.total).reduce(0, +)
                 let frac = total > 0 ? Double(got) / Double(total) : 0
-                text.stringValue = "↓ \(active.count) · \(total > 0 ? "\(Int(frac * 100))%" : ByteCountFormatter.string(fromByteCount: got, countStyle: .file))"
+                statusIcon.image = s.symbol("arrow.down.circle", tint: s.secondary)
+                text.stringValue = "\(active.count) · \(total > 0 ? "\(Int(frac * 100))%" : ByteCountFormatter.string(fromByteCount: got, countStyle: .file))"
                 text.textColor = s.secondary
                 bar.isHidden = false
                 bar.frame = NSRect(x: 0, y: bounds.height - 2, width: bounds.width * frac, height: 2)
                 isHidden = false
-            } else if Date() < flashUntil {
-                text.stringValue = "↓ done · \(d.items.first?.filename ?? "")"
-                text.textColor = s.ok
+            } else if Date() < flashUntil, let item = d.items.first(where: { $0.id == d.lastFinishedID }) {
+                let status: (String, String, NSColor) = switch item.state {
+                case .failed: ("Failed", "exclamationmark.circle", s.warn)
+                case .cancelled: ("Cancelled", "xmark.circle", s.secondary)
+                default: ("Done", "checkmark.circle", s.ok)
+                }
+                statusIcon.image = s.symbol(status.1, tint: status.2)
+                text.stringValue = "\(status.0) · \(item.filename)"
+                text.textColor = status.2
                 bar.isHidden = true
                 isHidden = false
                 DispatchQueue.main.asyncAfter(deadline: .now() + 3.1) { [weak self] in self?.owner.sidebar?.updateFooter() }
@@ -1236,7 +1407,9 @@ final class DownloadsFooter: FlatView {
     override func layout() {
         super.layout()
         let th = ceil(text.intrinsicContentSize.height)
-        text.frame = NSRect(x: 8, y: (bounds.height - th) / 2, width: bounds.width - 16, height: th)
+        let x: CGFloat = owner.style.smallRadius > 0 ? 12 : 8
+        statusIcon.frame = NSRect(x: x, y: bounds.midY - 8, width: 16, height: 16)
+        text.frame = NSRect(x: x + 22, y: (bounds.height - th) / 2, width: max(0, bounds.width - x - 30), height: th)
     }
 
     override func mouseDown(with event: NSEvent) {

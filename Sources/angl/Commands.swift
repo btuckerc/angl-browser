@@ -159,12 +159,18 @@ enum Commands {
                 }
             },
             Command("bookmark.add", "Bookmark Page", .file, "cmd+d") { $0?.bookmarkActive() },
+            Command("page.print", "Print…", .file, "cmd+p") { w in
+                guard let window = w?.window, let page = w?.active?.webView else { return }
+                let operation = page.printOperation(with: .shared)
+                operation.runModal(for: window, delegate: nil, didRun: nil, contextInfo: nil)
+            },
             Command("import.safari", "Import Safari Bookmarks", .file, needsWindow: false) { w in runImport("safari", w) },
             Command("import.chrome", "Import Chrome Bookmarks and History", .file, needsWindow: false) { w in runImport("chrome", w) },
             Command("import.html", "Import Bookmarks File…", .file, needsWindow: false) { w in runImport("html", w) },
             Command("import.search", "Import Tabs from Search", .file, needsWindow: false) { w in runImport("search", w) },
 
             Command("find", "Find…", .edit, "cmd+f") { $0?.showFind() },
+            Command("page.headings", "Jump to Heading…", .edit, "cmd+shift+f") { $0?.jumpToHeading() },
             Command("find.next", "Find Next", .edit, "cmd+g") { $0?.findNext(backwards: false) },
             Command("find.prev", "Find Previous", .edit, "cmd+shift+g") { $0?.findNext(backwards: true) },
             Command("nav.copyURL", "Copy Clean URL", .edit, "cmd+shift+c") { $0?.copyCleanURL() },
@@ -478,6 +484,7 @@ final class CommandRouter: NSObject, NSMenuItemValidation {
         case "nav.forward": return w?.active?.webView?.canGoForward ?? false
         case "find.next", "find.prev": return w?.findVisible ?? false
         case "tab.reopen": return w?.canReopen ?? false
+        case "page.print", "page.headings": return w?.active?.webView != nil
         case "split.toggle": return Browser.shared?.settings.tabs.splitView ?? false
         case "split.left", "split.right": return w?.isSplit ?? false
         default: return true

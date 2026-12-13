@@ -25,6 +25,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
     private var storedSplits: [UUID: SavedSplit] = [:]
     /// The split view setting as last applied, to notice it being switched off.
     private var splitViewShown = Browser.shared.settings.tabs.splitView
+    private var iconMode = Browser.shared.settings.tabs.siteIcons
     private(set) var sidebarHidden: Bool
     private(set) var sidebarWidth: CGFloat
     private(set) var focusMode = false
@@ -58,14 +59,14 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
     var workspace: Workspace { browser.workspaces.workspace(workspaceID) ?? browser.workspaces.workspaces[0] }
     var tree: TabTree { treeFor(workspaceID) }
     var findVisible: Bool { !findBar.isHidden }
-    var canReopen: Bool { browser.history?.latestClosedRecovery() != nil }
+    var canReopen: Bool { browser.history?.recovery(reason: .closed, limit: 1).isEmpty == false }
 
     init(browser: Browser, saved: SavedWindow?) {
         self.browser = browser
         let cfg = browser.workspaces
         workspaceID = saved.flatMap { s in cfg.workspace(s.activeWorkspace)?.id } ?? cfg.workspaces[0].id
         sidebarHidden = saved?.sidebarHidden ?? (browser.theme.sidebar.mode == .hidden)
-        sidebarWidth = CGFloat(saved?.sidebarWidth ?? browser.theme.metrics.sidebarWidth)
+        sidebarWidth = Self.clampedSidebarWidth(CGFloat(saved?.sidebarWidth ?? browser.theme.metrics.sidebarWidth))
 
         let window = AnglWindow(contentRect: NSRect(x: 0, y: 0, width: 1280, height: 820),
                                 styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
@@ -134,11 +135,18 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
             })
         }
         on(.anglTheme) { $0.applyStyle(); $0.refreshPageThemes() }
+        on(.anglTabAppearance) { w in
+            w.updateSiteIconMode()
+            w.navBar.update()
+            w.sidebar.tabAppearanceChanged()
+            w.updateWindowTitle()
+        }
         on(.anglSettings) { w in
             // Turning split view off hides the unfocused pane: its idle clock starts now.
             let splitView = w.browser.settings.tabs.splitView
             if w.splitViewShown, !splitView { w.stampSplitPanes(in: w.workspaceID) }
             w.splitViewShown = splitView
+            w.updateSiteIconMode()
             w.refreshContentPolicies()
             w.attachActive()
             w.sidebar.reload()
@@ -146,7 +154,14 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         on(.anglUserCSS) { $0.refreshContentPolicies() }
         on(.anglSites) { w in w.active?.invalidatePolicy(); w.navBar.update() }
         on(.anglWorkspaces) { $0.workspacesChanged() }
-        on(.anglDownloads) { $0.sidebar.updateFooter() }
+        on(.anglDownloads) { w in
+            w.sidebar.updateFooter()
+            // Only attached pages (including either split pane) need live updates.
+            for case let page as AnglWebView in w.content.subviews
+            where page.url?.scheme == InternalPages.scheme && page.url?.host == "downloads" {
+                page.evaluateJavaScript("window.anglEvent?.('downloads')")
+            }
+        }
         on(.anglBookmarks) { w in
             w.sidebar.reload()
             w.palette.bookmarksChanged()
@@ -158,7 +173,6 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         }
         on(.anglKeys) { w in
             w.navBar.applyStyle()
-            w.sidebar.updatePaletteHeader()
             w.refreshPageKeys()
         }
     }
@@ -181,8 +195,16 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
 
     func liveTab(_ node: TabNode) -> Tab? { tabs[node.id] }
 
+    func titleForTab(_ node: TabNode, live: Tab?) -> String {
+        if !node.title.isEmpty { return browser.settings.tabs.tabTitle(node.title) }
+        return live?.displayTitle ?? node.url.map(Omnibox.display) ?? "New Tab"
+    }
+
     func workspaceID(of node: TabNode) -> UUID? {
-        trees.first { $0.value.node(node.id) != nil }?.key
+        // Ordinary tabs already point to their Space's root. Pinned tabs have no parent.
+        var root = node
+        while let parent = root.parent { root = parent }
+        return trees.first { $0.value.root === root || (root === node && $0.value.isPinned(node)) }?.key
     }
 
     func container(for node: TabNode) -> Container {
@@ -331,7 +353,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
     }
 
     func isSplitMember(_ node: TabNode) -> Bool {
-        guard browser.settings.tabs.splitView,
+        guard browser.settings.tabs.splitView, !splits.isEmpty,
               let ws = workspaceID(of: node), let split = splits[ws] else { return false }
         return node.id == split.first || node.id == split.second
     }
@@ -376,7 +398,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
 
     /// Hidden on screen; VoiceOver, Mission Control and the Dock name the window after its page.
     private func updateWindowTitle() {
-        let title = active?.displayTitle ?? "angl"
+        let title = active.map { titleForTab($0.node, live: $0) } ?? "angl"
         if window?.title != title { window?.title = title }
     }
 
@@ -468,11 +490,8 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         let ws = browser.workspaces.workspace(record.workspaceID)?.id ?? workspaceID
         let tr = treeFor(ws)
         guard tr.node(record.saved.id) == nil else { return false }
-        let parent = record.parentID.flatMap { tr.node($0) }.flatMap { $0.isFolder ? $0 : nil }
-        let target = parent ?? tr.root
-        record.saved.makeNode(into: tr, under: target === tr.root ? nil : target)
-        guard let restored = tr.node(record.saved.id) else { return false }
-        tr.insert(restored, under: target === tr.root ? nil : target, at: record.index)
+        let parent = record.parentID.flatMap { tr.node($0) }.flatMap { tr.isPinned($0) ? nil : $0 }
+        let restored = record.saved.makeNode(into: tr, under: parent, at: record.index)
         activate(tab(restored))
         sidebar.reload()
         browser.markSessionDirty()
@@ -486,7 +505,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
 
     /// Visible tabs in sidebar order (pinned, then tree).
     private var orderedTabs: [TabNode] {
-        tree.pinned + tree.root.children.flatMap(\.subtree).filter { !$0.isFolder }
+        tree.allTabs
     }
 
     func selectTab(offset: Int) {
@@ -511,6 +530,13 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
 
     func selectFirstChild() {
         if let c = active?.node.children.lazy.compactMap({ $0.subtree.first { !$0.isFolder } }).first { activate(tab(c)) }
+    }
+
+    func toggleAudio(_ tab: Tab, others: Bool) {
+        if !others { tab.toggleMute(); return }
+        for other in tabs.values where other !== tab && other.isPlaying && !other.muted {
+            other.toggleMute()
+        }
     }
 
     func togglePin(_ t: Tab) {
@@ -550,14 +576,15 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         if changed { sidebar.reload() }
     }
     func archiveIdleTabs(before cutoff: Date) {
+        guard browser.downloads.active.isEmpty, let history = browser.history else { return }
+        var changed = false
         let candidates = trees.values.flatMap(\.allTabs).filter { $0.lastActive < cutoff }
         for node in candidates {
             guard let ws = workspaceID(of: node), let tr = trees[ws], !tr.isPinned(node),
                   !isSplitMember(node),
                   active?.node !== node, let url = node.url,
                   url.scheme != InternalPages.scheme, url.absoluteString != "about:blank",
-                  tabs[node.id]?.protectsFromAutomaticRemoval != true,
-                  browser.downloads.active.isEmpty else { continue }
+                  tabs[node.id]?.protectsFromAutomaticRemoval != true else { continue }
             tabs[node.id]?.captureState()
             var saved = SavedNode(node)
             saved.children = nil
@@ -566,10 +593,12 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
             let record = RecoveryRecord(saved: saved, workspaceID: ws,
                                         parentID: parent === tr.root ? nil : parent?.id,
                                         index: index, reason: .archived)
-            guard let history = browser.history else { continue }
             do { try history.addRecovery(record) } catch { continue }
             _ = tr.remove(node)
             tabs.removeValue(forKey: node.id)?.unload()
+            changed = true
+        }
+        if changed {
             sidebar.reload()
             browser.markSessionDirty()
         }
@@ -638,9 +667,8 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         let oldTree = treeFor(from)
         let wasActive = active.map { node === $0.node || node.isAncestor(of: $0.node) } ?? false
         let next = wasActive ? oldTree.successor(of: node, closingSubtree: true) : nil
-        collapseSplit(containing: Set(node.subtree.filter { !$0.isFolder }.map(\.id)), workspace: from)
-
         let moved = node.subtree.filter { !$0.isFolder }
+        collapseSplit(containing: Set(moved.map(\.id)), workspace: from)
         let oldContainers = moved.map { container(for: $0).id }
         if oldTree.isPinned(node) { oldTree.unpin(node) }
         oldTree.removeSubtree(node)
@@ -1025,13 +1053,19 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         root.needsLayout = true
     }
 
+    private func updateSiteIconMode() {
+        guard iconMode != browser.settings.tabs.siteIcons else { return }
+        iconMode = browser.settings.tabs.siteIcons
+        if iconMode == .favicons { active?.loadFavicon() }
+        if palette.isVisible { palette.applyStyle() }
+    }
+
     func refreshContentPolicies() {
         for (_, t) in tabs where t.isLoaded {
             t.invalidatePolicy()
             t.webView?.isInspectable = browser.settings.developer.inspector
         }
         navBar.update()
-        sidebar.updatePaletteHeader()
     }
 
     func toast(_ text: String, color: @escaping StatusOverlay.Tint) {
@@ -1054,13 +1088,22 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
                     ctx.duration = 0.12
                     ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
                     self.root.layoutPanes(animated: true)
+                } completionHandler: { [weak self] in
+                    MainActor.assumeIsolated {
+                        guard let self, self.sidebarHidden, !self.peeking else { return }
+                        self.sidebar.isHidden = true
+                    }
                 }
             }
         }
     }
 
+    private static func clampedSidebarWidth(_ width: CGFloat) -> CGFloat {
+        min(360, max(140, width))
+    }
+
     private func resizeSidebar(by dx: CGFloat) {
-        sidebarWidth = min(360, max(140, sidebarWidth + dx))
+        sidebarWidth = Self.clampedSidebarWidth(sidebarWidth + dx)
         root.needsLayout = true
         browser.markSessionDirty()
     }
@@ -1117,15 +1160,16 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         let sideW = sidebarWidth
         let sideX: CGFloat = showSidebar ? 0 : -sideW
         let sidebarY: CGFloat = paletteMode ? 0 : navH
+        // Keep the sidebar visible until the slide-out finishes.
+        if showSidebar || !animated { sidebar.isHidden = !showSidebar }
         set(sidebar, NSRect(x: sideX, y: sidebarY, width: sideW, height: bounds.height - sidebarY))
-        sidebar.isHidden = focusMode || immersive
+        if !showSidebar { sidebar.preview?.cancel() }
         sidebar.paletteHeaderVisible = paletteMode
         resizeHandle.isHidden = !showSidebar || overlay
         resizeHandle.frame = NSRect(x: sideW - 3, y: sidebarY, width: 6, height: bounds.height - sidebarY)
         let catchW = CGFloat(browser.theme.sidebar.peekWidth)
         edge.isHidden = !(sidebarHidden && !focusMode && !immersive) || catchW <= 0
         edge.frame = NSRect(x: 0, y: sidebarY, width: catchW, height: bounds.height - sidebarY)
-        root.addSubview(sidebar, positioned: .above, relativeTo: content)
 
         let placement = browser.theme.window.outline
         let inset: CGFloat = placement == .content && !fullScreen && !focusMode && !immersive ? 6 : 0
@@ -1144,7 +1188,6 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         content.layer?.masksToBounds = inset > 0
         contentFrame.cornerRadius = style.radius
         contentFrame.frame = NSRect(x: contentX, y: navH + inset, width: max(0, bounds.width - contentX - inset), height: max(0, bounds.height - navH - 2 * inset))
-        configureOutline(fullScreen: fullScreen)
 
         for kind in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
             guard let b = window?.standardWindowButton(kind), let sv = b.superview else { continue }
@@ -1161,6 +1204,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
     /// The palette-mode load indicator: 2 px along the top of the page.
     func updateProgressLine() {
         progressLine.isHidden = !paletteMode || active?.isLoading != true
+        guard !progressLine.isHidden else { return }
         progressLine.frame = NSRect(x: 0, y: 0, width: content.bounds.width * max(0.05, active?.progress ?? 0), height: 2)
     }
 
@@ -1178,8 +1222,8 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         if let p = sitePanel {
             if p.isVisible { p.applyStyle() } else { sitePanel = nil }
         }
-        // The address palette only belongs to palette mode; the split chooser works in either and restyles in place.
-        if !paletteMode, palette.isVisible, !palette.showsTabChooser { palette.closePalette() }
+        // The address palette only belongs to palette mode; choosers work in either and restyles in place.
+        if !paletteMode, palette.isVisible, !palette.showsChooser { palette.closePalette() }
         progressLine.fill = s.accent
         for (_, t) in tabs { t.webView?.underPageBackgroundColor = s.base }
         root.needsLayout = true
@@ -1271,7 +1315,8 @@ extension BrowserWindowController {
 
     // MARK: NSWindowDelegate
 
-    func windowDidResize(_ notification: Notification) { browser.markSessionDirty() }
+    func windowDidResize(_ notification: Notification) { sidebar?.preview?.cancel(); browser.markSessionDirty() }
+    func windowDidResignKey(_ notification: Notification) { sidebar?.preview?.cancel() }
     func windowDidMove(_ notification: Notification) { browser.markSessionDirty() }
     func windowDidEnterFullScreen(_ notification: Notification) { root.needsLayout = true }
     func windowDidExitFullScreen(_ notification: Notification) { root.needsLayout = true }
@@ -1281,6 +1326,7 @@ extension BrowserWindowController {
     }
 
     func windowWillClose(_ notification: Notification) {
+        sidebar?.preview?.cancel()
         endPageFullscreen(of: nil, tellPage: false)
         sitePanel?.close()
         navBar.closeSuggestions()

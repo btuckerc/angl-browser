@@ -1,5 +1,5 @@
 <!doctype html>
-<html>
+<html lang="en">
   <head>
     <meta charset="utf-8">
     <link rel="stylesheet" href="angl://theme.css">
@@ -7,15 +7,36 @@
     <script defer src="common.js"></script>
     <script defer src="downloads.js"></script>
     <title>Downloads · angl</title>
+    <style>
+      header, li { display: flex; align-items: center; gap: 10px; flex-wrap: wrap }
+      h1 { flex: 1; margin: 0 }
+      .filters { display: flex; gap: 8px; margin: 16px 0 8px }
+      input { flex: 1; min-width: 0 }
+      ul { margin: 0; padding: 0 }
+      li { padding: 13px 0; border-bottom: var(--hair) }
+      .file { flex: 1; min-width: min(200px, 100%); overflow-wrap: anywhere }
+      .file strong { font-weight: 550 }
+      .url { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin: 4px 0 }
+      .danger { color: var(--danger-strong, #e85b92) }
+      progress { display: block; margin-top: 5px; height: 6px; width: min(100%, 260px) }
+      @media (max-width: 540px) { main { padding: 16px } .file { flex-basis: 100% } }
+    </style>
   </head>
   <body>
     <main>
-      <div class="row"><h1 style="flex:1;margin:0">Downloads</h1><button id="clear">Clear finished</button></div>
-      <table>
-        <thead><tr><th>File</th><th style="width:120px">State</th><th style="width:150px">Started</th><th style="width:170px"></th></tr></thead>
-        <tbody></tbody>
-      </table>
-      <p class="muted" id="empty" hidden>Nothing downloaded yet.</p>
+      <header><h1>Downloads</h1><button id="clear">Clear finished</button></header>
+      <div class="filters">
+        <input type="search" id="filter" placeholder="Search filenames and URLs" aria-label="Search downloads">
+        <select id="state" aria-label="Download status">
+          <option value="">All downloads</option>
+          <option value="running">In progress</option>
+          <option value="done">Completed</option>
+          <option value="failed">Failed</option>
+          <option value="cancelled">Cancelled</option>
+        </select>
+      </div>
+      <ul></ul>
+      <p class="muted" id="empty" role="status" hidden></p>
     </main>
   </body>
 </html>

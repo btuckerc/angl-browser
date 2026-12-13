@@ -57,6 +57,27 @@ public struct Settings: Codable, Equatable, Sendable {
     }
 
     public struct Tabs: Codable, Equatable, Sendable {
+        public enum SiteIcons: String, Codable, Sendable { case favicons, letters, symbols }
+        public var siteIcons: SiteIcons = .favicons
+        public var hoverPreviews = false
+        public var hideNotificationCounts = false
+
+        /// Change only the displayed name of an open tab. Keep the original for history,
+        /// bookmarks and session restore. Skip parsing for the common unprefixed title.
+        public func tabTitle(_ title: String) -> String {
+            guard hideNotificationCounts, title.hasPrefix("(") else { return title }
+            var rest = title.dropFirst()
+            let digits = rest.prefix { $0.isASCII && $0.isNumber }
+            guard !digits.isEmpty else { return title }
+            rest = title[digits.endIndex...]
+            if rest.first == "+" { rest = rest.dropFirst() }
+            guard rest.first == ")" else { return title }
+            rest = rest.dropFirst()
+            guard rest.first?.isWhitespace == true else { return title }
+            let name = rest.drop(while: { $0.isWhitespace })
+            return name.isEmpty ? title : String(name)
+        }
+
         /// Memory saver interval; zero (the default) disables idle unloading. Pins and active media
         /// are exempt, but an unloaded page loses whatever it hadn't saved (a half-written form).
         public var unloadAfterMinutes: Double = 0

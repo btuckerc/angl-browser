@@ -37,8 +37,23 @@
       window.webkit.messageHandlers.anglStatus.postMessage({ type: "media", frame, playing, ...extra });
     } catch (_) {}
   };
-  const check = () => {
-    const now = Array.from(document.querySelectorAll("audio, video")).some((m) => !m.paused && !m.ended);
+  // Cards and previews constantly change sources. One known playing element is
+  // enough to keep a frame alive, and mustn't keep a detached player in memory.
+  let witness;
+  const active = (m) => m instanceof HTMLMediaElement && m.isConnected && m.ownerDocument === document && !m.paused && !m.ended;
+  const check = (event) => {
+    const previous = witness?.deref();
+    if (active(previous)) return;
+    let media = event.target;
+    if (!active(media)) {
+      if (!playing && event.type !== "pageshow") return;
+      media = null;
+      for (const element of document.querySelectorAll("audio, video")) {
+        if (active(element)) { media = element; break; }
+      }
+    }
+    witness = media ? new WeakRef(media) : undefined;
+    const now = !!media;
     if (now === playing) return;
     playing = now;
     reported = true;
@@ -49,6 +64,7 @@
   // Going away (or into the back/forward cache): drop the record. A cached page can come back with
   // its media already playing and no play event, so pageshow re-checks.
   addEventListener("pagehide", () => {
+    witness = undefined;
     if (!reported) return;
     playing = false;
     reported = false;

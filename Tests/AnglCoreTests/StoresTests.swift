@@ -2,6 +2,17 @@ import XCTest
 @testable import AnglCore
 
 final class StoresTests: XCTestCase {
+    func testBookmarkSearchStopsInTreeOrder() {
+        let first = Bookmark(title: "Example A", url: "https://one.test")
+        let second = Bookmark(title: "Example B", url: "https://two.test")
+        let last = Bookmark(title: "Last", url: "https://example.test")
+        let store = BookmarkStore(root: [Bookmark(title: "Folder", children: [first, second]), last])
+        XCTAssertEqual(store.search("", limit: 2), [first, second])
+        XCTAssertEqual(store.search("example", limit: 1), [first])
+        XCTAssertEqual(store.search("EXAMPLE TEST", limit: 3), [first, second, last])
+        XCTAssertEqual(store.search("", limit: -1), [])
+    }
+
     func testBookmarkFolderAndSearch() {
         var store = BookmarkStore()
         store.add(Bookmark(title: "Example", url: "https://example.com"), toFolderNamed: "Work")
@@ -108,10 +119,55 @@ final class StoresTests: XCTestCase {
         let record = RecoveryRecord(saved: SavedNode(node), workspaceID: UUID(), parentID: UUID(),
                                     index: 4, reason: .archived, createdAt: Date(timeIntervalSince1970: 123))
         try store.addRecovery(record)
-        XCTAssertEqual(store.recovery(reason: .archived, text: "example"), [record])
+        XCTAssertEqual(store.recovery(id: record.id), record)
+        let summary = try XCTUnwrap(store.recovery(reason: .archived, text: "example").first)
+        XCTAssertEqual(summary.id, record.id)
+        XCTAssertEqual(summary.title, node.title)
+        XCTAssertEqual(summary.url, node.url?.absoluteString)
+        XCTAssertEqual(summary.createdAt, record.createdAt)
         XCTAssertEqual(store.recovery(reason: .closed), [])
         XCTAssertTrue(store.deleteRecovery(id: record.id))
         XCTAssertEqual(store.recovery(reason: .archived), [])
+    }
+
+    func testClosedSearchReturnsSummariesAndRestoresOnlySelectedState() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = try HistoryStore(url: dir.appendingPathComponent("history.sqlite"))
+        let node = TabNode.tab(URL(string: "https://example.test/")!, title: "First 100%")
+        node.interactionState = Data(repeating: 12, count: 32768)
+        let older = RecoveryRecord(saved: SavedNode(node), workspaceID: UUID(), parentID: nil,
+                                   index: 0, reason: .closed, createdAt: Date(timeIntervalSince1970: 100))
+        node.title = "Second"
+        let newer = RecoveryRecord(saved: SavedNode(node), workspaceID: UUID(), parentID: nil,
+                                   index: 1, reason: .closed, createdAt: Date(timeIntervalSince1970: 200))
+        try store.addRecovery(newer)
+        try store.addRecovery(older)
+        XCTAssertEqual(store.recovery(reason: .closed).map(\.id), [newer.id, older.id])
+        let matches = store.recovery(reason: .closed, text: "%")
+        XCTAssertEqual(matches.map(\.id), [older.id])
+        XCTAssertLessThan(try JSONFile.encoder().encode(matches).count, 512)
+        XCTAssertEqual(store.latestClosedRecovery(), newer)
+        XCTAssertEqual(store.recovery(id: older.id), older)
+    }
+
+    func testSnapshotListReflectsReplacementAndDeletion() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = SnapshotStore(dir: dir)
+        let config = WorkspaceConfig.initial()
+        var snapshot = Snapshot(workspaces: config, session: SessionState(windows: []))
+        let info = try store.save(snapshot)
+        XCTAssertEqual(store.list().first?.windows, 0)
+        XCTAssertEqual(store.list().first?.windows, 0)
+        snapshot.session.windows = [SavedWindow(frame: nil, activeWorkspace: config.workspaces[0].id,
+                                                trees: [], sidebarHidden: nil, sidebarWidth: nil)]
+        _ = try SnapshotStore(dir: dir).save(snapshot)
+        XCTAssertEqual(store.list().first?.windows, 1)
+        XCTAssertEqual(try store.load(id: info.id).session.windows.count, 1)
+        store.delete(id: info.id)
+        XCTAssertTrue(store.list().isEmpty)
     }
 
     func testHistoryFlushCheckpointsAndTruncatesWAL() throws {

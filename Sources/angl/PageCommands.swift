@@ -17,7 +17,7 @@ enum PageCommands {
                 "files": ["settings": b.paths.settingsFile.path, "theme": b.paths.themeFile.path,
                           "keys": b.paths.keysFile.path, "css": b.paths.cssDir.path],
                 // What this Mac's OS/WebKit can do: No JIT needs macOS 26.4; Liquid Glass needs macOS 26.
-                "capabilities": ["noJIT": noJIT, "liquidGlass": liquidGlass],
+                "capabilities": ["noJIT": noJIT],
             ]
         case "settings.set":
             let path = try string(args, "path")
@@ -30,7 +30,7 @@ enum PageCommands {
             reveal(try string(args, "file"))
             return [:]
         case "theme.get":
-            return ["theme": try json(b.theme), "defaults": try json(Theme())]
+            return ["theme": try json(b.theme), "defaults": try json(Theme()), "glassRestriction": Browser.glassRestriction ?? ""]
         case "theme.set":
             try b.setTheme(path: try string(args, "path"), value: args["value"] is NSNull ? nil : args["value"])
             return ["theme": try json(b.theme)]
@@ -49,7 +49,10 @@ enum PageCommands {
             let range: [String: TimeInterval] = ["hour": 3600, "day": 86400, "week": 604_800]
             let r = args["range"] as? String ?? "all"
             b.history?.clear(since: range[r].map { Date().addingTimeInterval(-$0) })
-            if range[r] == nil { Tab.forgetFavicons() }
+            if range[r] == nil {
+                Tab.forgetFavicons()
+                b.post(.anglTabAppearance)
+            }
             return [:]
         case "recovery.query":
             let reason = RecoveryReason(rawValue: args["reason"] as? String ?? "") ?? .archived
@@ -73,7 +76,21 @@ enum PageCommands {
             return [:]
 
         case "downloads.list":
-            return ["items": try json(b.downloads.items)]
+            let downloads = b.downloads
+            if args["revision"] as? Int == downloads.revision {
+                return ["progress": try json(downloads.active)]
+            }
+            return ["items": try json(downloads.items), "revision": downloads.revision]
+        case "downloads.remove":
+            b.downloads.removeFinished(try string(args, "id")); return [:]
+        case "downloads.copyLink":
+            let id = try string(args, "id")
+            guard let url = b.downloads.items.first(where: { $0.id == id })?.url, !url.isEmpty else {
+                throw Failure(message: "No download link")
+            }
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(url, forType: .string)
+            return [:]
         case "downloads.reveal":
             b.downloads.reveal(try string(args, "id")); return [:]
         case "downloads.open":
@@ -230,12 +247,6 @@ enum PageCommands {
     /// WebKit's interpreter-only mode (`Hardening.noJIT`) exists from macOS 26.4.
     private static var noJIT: Bool {
         if #available(macOS 26.4, *) { return true }
-        return false
-    }
-
-    /// AppKit Liquid Glass (`NSGlassEffectView`) exists from macOS 26.
-    private static var liquidGlass: Bool {
-        if #available(macOS 26.0, *) { return true }
         return false
     }
 

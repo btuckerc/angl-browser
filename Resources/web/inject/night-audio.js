@@ -16,7 +16,6 @@
   const SPAN = 300; // seconds of mirrored packets kept per SourceBuffer
   const PREROLL = 0.1; // decoder warm-up before a (re)start point
   const LATE = 0.045; // shadow/video drift that forces a resync
-  const PAUSE_GRACE = 10000; // ms a paused element stays on the copy before native audio returns
   const LOOKAHEAD = 0.006; // DynamicsCompressorNode's fixed pre-delay
   const FADE = 0.005; // s: ramp at each start and restart of the copy, so neither clicks
   const HANDOFF = 0.03; // s: the copy's fade-out once the element is unmuted
@@ -273,8 +272,13 @@
       this.reader.push(bytes, offset, batch);
       const config = this.reader.config;
       if (!sameConfig(config, this.current)) this.current = config;
-      for (const f of batch) f.config = this.current;
-      this.pending = batch.filter((f) => f.t >= start && f.t < end);
+      // Compact in place. An append commonly contributes hundreds of packets.
+      let count = 0;
+      for (const f of batch) {
+        if (f.t >= start && f.t < end) { f.config = this.current; batch[count++] = f; }
+      }
+      batch.length = count;
+      this.pending = batch;
     }
     commit() {
       const batch = this.pending;
@@ -293,12 +297,12 @@
         this.mark(k < batch.length ? batch[k].t : a[lo + k].t, Math.max(last, a[hi - 1] ? a[hi - 1].t : last));
       }
       const newest = this.frames[this.frames.length - 1].t;
-      if (newest - this.frames[0].t > SPAN) this.frames = this.frames.slice(lowerBound(this.frames, newest - SPAN));
+      if (newest - this.frames[0].t > SPAN) this.frames.splice(0, lowerBound(this.frames, newest - SPAN));
     }
     remove(start, end) {
-      const before = this.frames.length;
-      this.frames = this.frames.filter((f) => f.t < start || f.t >= end);
-      if (this.frames.length !== before) this.mark(start, end);
+      // Player eviction usually removes only the oldest few seconds of a long live stream.
+      const lo = lowerBound(this.frames, start), hi = lowerBound(this.frames, end);
+      if (hi > lo) { this.frames.splice(lo, hi - lo); this.mark(start, end); }
     }
   }
 
@@ -331,7 +335,13 @@
     wrap(C.prototype, "removeSourceBuffer", (remove) => function (sb) {
       const feed = mirrors.get(sb);
       remove.call(this, sb);
-      if (feed) { feeds.get(this)?.delete(feed); feed.dead = true; }
+      if (feed) {
+        feeds.get(this)?.delete(feed);
+        mirrors.delete(sb);
+        feed.dead = true;
+        feed.frames.length = 0;
+        feed.pending = feed.reader = null;
+      }
     });
   }
   wrap(S, "appendBuffer", (append) => function (data) {
@@ -430,9 +440,34 @@
   let ctx = null;
   let off = false; // turned off in settings while the page is open
   let timer = 0;
+  let beat = null; // the pending audio-clock tick
   const players = new Set(); // elements playing, or handing back to native audio
   const byElement = new WeakMap();
   const support = new Map(); // decoder config key -> supported
+
+  // Timers on the audio clock. A hidden page (another tab, Picture in Picture, minimized) runs its
+  // own timers at most once a second, and a 50 ms timeout set from one waits up to a second too; a
+  // source node's ended event comes from the audio thread instead. A silent ConstantSourceNode on
+  // the destination (it is only rendered, and only ends, while connected) is the timer.
+  const TICK = 0.25;
+  // Allow a full scheduling tick plus decoder batching before taking over.
+  // Native playback continues immediately even on a shallow live buffer.
+  const START_BUFFER = 2 * TICK;
+  // Opus can pack 120 ms into one packet. Allow up to 2048 samples for AAC
+  // including SBR, plus a little container timestamp rounding.
+  const packetStep = config => config.codec === "opus" ? 0.125 : 2048 / config.sampleRate + 0.003;
+  const at = (time, fn) => {
+    const s = ctx.createConstantSource();
+    s.offset.value = 0;
+    s.connect(ctx.destination);
+    s.onended = () => { s.disconnect(); fn(); };
+    s.start();
+    s.stop(Math.max(time, ctx.currentTime));
+    return s;
+  };
+  const cancel = (s) => { if (s) s.onended = () => s.disconnect(); };
+  // Why the copy gave the element its own audio back, or restarted, for Web Inspector's console.
+  const note = (el, what) => console.debug("angl Night audio:", what, "at", el.currentTime.toFixed(2), document.hidden ? "(hidden)" : "");
 
   class Player {
     constructor(el) {
@@ -440,8 +475,8 @@
       this.feed = null;
       this.sources = new Set();
       this.live = false; // this player owns the element's audio: the element is turned down, or about to be
-      this.takeover = 0;
-      this.handoff = 0;
+      this.takeover = null;
+      this.handoff = null;
       this.gain = ctx.createGain();
       this.compressor = new DynamicsCompressorNode(ctx, { threshold: -50, knee: 40, ratio: 12, attack: 0, release: 0.25 });
       this.gain.connect(this.compressor);
@@ -456,6 +491,9 @@
       g.value = this.el.muted ? 0 : this.el.volume;
     }
     reset() {
+      // A resync discards every scheduled sample. Don't leave the element turned down
+      // (or a pending takeover armed) while waiting for the replacement decoder output.
+      if (this.live) this.release();
       this.gen = (this.gen || 0) + 1;
       // Sources still sounding fade out on their own mix, so a restart never cuts the wave mid-cycle;
       // the next run gets a fresh mix that ramps in (place()).
@@ -478,7 +516,6 @@
       this.cursor = null;
       this.config = null;
       this.trimRate = 1;
-      this.dryAt = 0;
     }
     usable() {
       const el = this.el;
@@ -491,13 +528,17 @@
       return !!config && this.supported(config) && !this.failed && !el.mediaKeys && !el.webkitKeys &&
         el.playbackRate === 1 && ctx.state === "running" && !!el.audioTracks &&
         Array.from(el.audioTracks).filter((t) => t.enabled).length === 1 &&
-        (this.live || (!el.muted && el.volume > 0)) && !off;
+        !el.muted && el.volume > 0 && !off;
     }
     supported(config) {
       const key = config.codec + "/" + config.sampleRate + "/" + config.numberOfChannels;
       if (!support.has(key)) {
         support.set(key, false);
-        AudioDecoder.isConfigSupported(config).then((r) => support.set(key, !!r.supported), () => {});
+        AudioDecoder.isConfigSupported(config).then((r) => {
+          support.set(key, !!r.supported);
+          // A cold codec check usually finishes well before the next audio tick.
+          if (r.supported && !this.live && players.has(this) && this.feed?.config === config) this.safeTick();
+        }, () => {});
       }
       return support.get(key);
     }
@@ -507,18 +548,14 @@
       if (!ts.contextTime) return ctx.currentTime - (ctx.baseLatency || 0) - (ctx.outputLatency || 0);
       return ts.contextTime + (performance.now() - ts.performanceTime) / 1000;
     }
+    safeTick() {
+      try { this.tick(); } catch (e) { this.failed = true; this.native("error: " + e.message); }
+    }
     tick() {
       const el = this.el;
       if (this.handoff) return;
-      // Short pauses keep the element muted so playback resumes straight into the copy.
-      if (el.paused && !el.ended && this.live && performance.now() - this.pausedAt < PAUSE_GRACE) return;
-      if (el.paused || el.ended || !this.usable()) return this.native();
-      if (el.seeking || el.readyState < 3) { this.reset(); return; }
-      // Live but nothing scheduled for a second (decoder stalled, data missing): give the audio back.
-      if (this.live && this.next === null) {
-        if (!this.dryAt) this.dryAt = performance.now();
-        else if (performance.now() - this.dryAt > 1000) return this.native();
-      }
+      if (el.paused || el.ended || !this.usable()) return this.native(el.paused || el.ended ? "" : "unsupported");
+      if (el.seeking || el.readyState < 3) return this.native("buffering");
       const now = el.currentTime;
       // Packets handed to the decoder and not yet heard were replaced or removed: start over from
       // the playhead. Changes wholly behind it (a page evicting what it played) don't matter.
@@ -534,22 +571,31 @@
         if (span && heard >= span.c && heard < span.c + span.d) {
           const err = span.m + (heard - span.c) * span.rate - now; // > 0: the copy runs ahead of the video
           this.err = err;
-          if (Math.abs(err) > LATE) this.reset();
+          if (Math.abs(err) > LATE) { note(el, "resync, " + Math.round(err * 1000) + " ms off"); this.reset(); }
           else this.trimRate = Math.abs(err) < 0.004 ? 1 : 1 - Math.max(-0.002, Math.min(0.002, err / 4));
-        } else if (this.live && this.next < heard) { this.native(); return; } // the copy ran dry
+        } else if (this.live && this.next < heard) { this.native("ran dry"); return; }
       }
       this.decode(now);
       this.flush();
     }
     decode(now) {
       const frames = this.feed.frames;
+      const maxStep = packetStep(this.feed.config);
       if (this.cursor === null) {
+        if (!frames.length || frames[frames.length - 1].t < now + START_BUFFER) return;
         const start = lowerBound(frames, now - PREROLL);
-        if (start >= frames.length || frames[start].t > now + 0.05) { if (this.live) this.native(); return; }
+        if (frames[start].t > now + 0.05) return;
+        // A future buffered range after a seek cannot cover the current playhead.
+        for (let k = start; frames[k].t < now + START_BUFFER; k++) {
+          if (frames[k + 1].t - frames[k].t > maxStep) return;
+        }
         this.cursor = frames[start].t - 1e-6;
       }
       for (let k = lowerBound(frames, this.cursor + 1e-6); k < frames.length && frames[k].t < now + AHEAD; k++) {
         const f = frames[k];
+        // Never schedule across a hole. Let the last source end and restore native
+        // sound, then start fresh once the playhead reaches continuous audio.
+        if (f.t - this.cursor > maxStep) break;
         if (f.config !== this.config || !this.decoder) this.open(f.config);
         this.decoder.decode(new EncodedAudioChunk({ type: "key", timestamp: Math.round(f.t * 1e6), data: f.data }));
         this.cursor = f.t;
@@ -563,7 +609,7 @@
             this.parts.push(data);
             if (this.parts.length >= 8) this.flush();
           },
-          error: () => { this.failed = true; this.native(); },
+          error: (e) => { this.failed = true; this.native("decoder error: " + e.message); },
         });
       } else if (this.decoder.state === "configured") this.decoder.reset();
       this.decodeGen = this.gen;
@@ -612,7 +658,12 @@
       src.buffer = buffer;
       src.playbackRate.value = this.trimRate;
       src.connect(this.mix);
-      src.onended = () => { this.sources.delete(src); src.disconnect(); };
+      src.onended = () => {
+        this.sources.delete(src);
+        src.disconnect();
+        // The page timer can be throttled. Restore the original audio as soon as the copy ends.
+        if (this.live && !this.sources.size) this.native("ran dry");
+      };
       src.start(when, offset);
       this.sources.add(src);
       const d = (buffer.duration - offset) / this.trimRate;
@@ -624,58 +675,96 @@
     // Turn the element down as the copy becomes audible.
     silence(when) {
       this.live = true;
-      this.takeover = setTimeout(() => { this.takeover = 0; hush(this.el); }, Math.max(0, (when - ctx.currentTime) * 1000));
+      this.takeover = at(when, () => { this.takeover = null; hush(this.el); });
+    }
+    release() {
+      this.live = false;
+      cancel(this.takeover);
+      this.takeover = null;
+      unhush(this.el);
     }
     // Native audio back. Its volume returns at once, so the copy only fades out over it.
-    native() {
+    native(why) {
       if (!this.live) { if (!this.handoff) this.reset(); return; }
-      this.live = false;
-      clearTimeout(this.takeover);
-      this.takeover = 0;
-      unhush(this.el);
+      if (why) note(this.el, "native audio, " + why);
+      this.release();
       this.gen++; // late decoder output must not schedule (and turn the element down) again
-      if (this.el.paused || !this.sources.size) { this.reset(); return; }
+      // A stopped clock would never end the handoff: cut straight over.
+      if (this.el.paused || !this.sources.size || ctx.state !== "running") { this.reset(); return; }
       const g = this.gain.gain, t = ctx.currentTime;
       g.cancelScheduledValues(t);
       g.setValueAtTime(g.value, t);
       g.linearRampToValueAtTime(0, t + HANDOFF);
-      this.handoff = setTimeout(() => { this.handoff = 0; this.reset(); this.volume(); }, HANDOFF * 1000 + 50);
+      this.handoff = at(t + HANDOFF + 0.01, () => { this.handoff = null; this.reset(); this.volume(); });
     }
   }
 
   const tickAll = () => {
     for (const p of players) {
-      try { p.tick(); } catch (e) { p.failed = true; p.native(); }
-      if ((p.el.paused || off) && !p.live && !p.handoff) { players.delete(p); p.compressor.disconnect(); }
+      p.safeTick();
+      if ((p.el.paused || p.el.ended || off || silent.has(p.el)) && !p.live && !p.handoff) {
+        players.delete(p);
+        p.compressor.disconnect();
+        if (p.decoder && p.decoder.state !== "closed") p.decoder.close();
+        p.decoder = null;
+      }
     }
     if (!players.size) { clearInterval(timer); timer = 0; if (ctx.state === "running") ctx.suspend(); }
   };
+  // The loop runs on the audio clock while the context does; the page timer is the backstop for a
+  // context that isn't running (its clock stands still), where nothing is playing through it.
+  const pulse = () => {
+    if (beat || !ctx || ctx.state !== "running" || !players.size) return;
+    beat = at(ctx.currentTime + TICK, () => { beat = null; tickAll(); pulse(); });
+  };
+  const silent = new WeakSet();
   const attach = (el) => {
     const set = off ? null : feeds.get(sourceFor(el));
     if (!set) return;
+    // Autoplay previews often never produce sound. Don't start an audio clock,
+    // compressor or decoder for them. Unmuting does not fire another playing event.
+    if (el.muted || el.volume === 0) { silent.add(el); return; }
+    silent.delete(el);
     // At the stream's own rate the context plays decoded buffers as they are; WebKit converts to the
     // output device's rate once, at the destination, rather than each buffer source interpolating.
     // A container's rate below 44.1 kHz can be HE-AAC's core rate, not what the decoder puts out.
     const rate = set.size === 1 ? [...set][0].config?.sampleRate : undefined;
-    if (!ctx) ctx = new AudioContext(rate >= 44100 ? { latencyHint: "playback", sampleRate: rate } : { latencyHint: "playback" });
+    if (!ctx) {
+      ctx = new AudioContext(rate >= 44100 ? { latencyHint: "playback", sampleRate: rate } : { latencyHint: "playback" });
+      ctx.addEventListener("statechange", () => {
+        if (ctx.state === "running") pulse();
+        // A suspended or interrupted clock won't deliver the last source's ended event.
+        else for (const p of players) p.native("audio context " + ctx.state);
+      });
+    }
     if (ctx.state !== "running") ctx.resume().catch(() => {});
     let p = byElement.get(el);
     if (!p) byElement.set(el, (p = new Player(el)));
     if (!players.has(p)) { players.add(p); p.compressor.connect(ctx.destination); }
-    if (!timer) timer = setInterval(tickAll, 250);
+    if (!timer) timer = setInterval(tickAll, 1000);
+    pulse();
   };
   const onMedia = (e) => {
     const el = e.target;
     if (!(el instanceof HTMLMediaElement)) return;
-    if (e.type === "playing") attach(el);
+    if (e.type === "volumechange") resync(el);
+    const audible = e.type === "volumechange" && silent.has(el) && !el.paused && !el.ended && !el.muted && el.volume > 0;
+    if (e.type === "playing" || audible) attach(el);
+    if (e.type === "emptied") silent.delete(el);
     const p = byElement.get(el);
     if (!p) return;
-    if (e.type === "volumechange") { resync(el); p.volume(); }
+    if (e.type === "volumechange") {
+      p.volume();
+      if (el.muted || el.volume === 0) {
+        silent.add(el);
+        if (players.has(p)) p.native();
+      } else if (audible && players.has(p)) p.safeTick();
+    }
     else if (e.type === "emptied") { p.native(); p.feed = null; p.failed = false; }
-    else if (e.type === "pause") { if (p.live) { p.reset(); p.pausedAt = performance.now(); } else p.native(); }
+    else if (e.type === "pause") p.native();
     else if (e.type === "ratechange" && el.playbackRate !== 1) p.native();
-    else if (e.type === "seeking" || e.type === "waiting") { if (p.live) p.reset(); }
-    else if (players.has(p)) p.tick();
+    else if (e.type === "seeking" || e.type === "waiting") p.native(e.type);
+    else if (players.has(p)) p.safeTick();
   };
   for (const type of ["playing", "pause", "seeking", "seeked", "waiting", "volumechange", "ratechange", "emptied"]) {
     window.addEventListener(type, onMedia, true);

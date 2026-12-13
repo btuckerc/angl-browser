@@ -73,10 +73,10 @@ function historyRow(item, date, grouped) {
 
 function recoveryRow(item, date, grouped, reason) {
   const restore = el('button', {}, 'Restore');
-  const remove = el('button', { title: 'Delete this record', 'aria-label': `Delete ${item.saved.title || item.saved.url}` }, '×');
+  const remove = el('button', { title: 'Delete this record', 'aria-label': `Delete ${item.title || item.url}` }, '×');
   const tr = el('tr', {},
     dateCell(date, grouped),
-    pageCell(item.saved.title, item.saved.url),
+    pageCell(item.title, item.url),
     el('td', {}),
     el('td', {}, el('div', { class: 'actions end' }, restore, remove)));
   tr.forget = mutate(tr, null, () => angl.call('recovery.delete', { id: item.id }));

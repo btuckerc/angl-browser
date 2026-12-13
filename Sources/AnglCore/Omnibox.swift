@@ -4,29 +4,39 @@ import Foundation
 public enum OmniboxInput: Equatable, Sendable {
     case navigate(URL)
     case command(String)
-    /// Restrict suggestions: "t " tabs, "h " history, "b " bookmarks, "a " archived tabs.
+    /// Restrict suggestions: "t " tabs, "h " history, "b " bookmarks, "c " closed tabs, "a " archived tabs.
     case filter(Scope, String)
     case empty
 
-    public enum Scope: String, Sendable { case tabs = "t", history = "h", bookmarks = "b", archive = "a" }
+    public enum Scope: String, Sendable {
+        case tabs = "t", history = "h", bookmarks = "b", archive = "a", closed = "c"
+
+        /// Preserve an existing custom search engine bound to "c".
+        public func prefix(in settings: Settings.Search) -> String {
+            self == .closed && settings.keywords["c"] != nil ? ":c" : rawValue
+        }
+    }
 }
 
 public enum Omnibox {
     public static func parse(_ raw: String, settings: Settings.Search) -> OmniboxInput {
-        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return .empty }
-        if text.hasPrefix(">") {
-            return .command(String(text.dropFirst()).trimmingCharacters(in: .whitespaces))
+        // Keep the separator in "b " so a scope can list items before the first search term.
+        let input = raw.drop(while: { $0.isWhitespace })
+        guard !input.isEmpty else { return .empty }
+        if input.hasPrefix(">") {
+            return .command(input.dropFirst().trimmingCharacters(in: .whitespacesAndNewlines))
         }
-        if let space = text.firstIndex(of: " ") {
-            let head = String(text[..<space])
-            let rest = String(text[text.index(after: space)...]).trimmingCharacters(in: .whitespaces)
-            if let scope = OmniboxInput.Scope(rawValue: head) { return .filter(scope, rest) }
+        if let space = input.firstIndex(of: " ") {
+            let head = String(input[..<space])
+            let rest = input[input.index(after: space)...].trimmingCharacters(in: .whitespacesAndNewlines)
+            if head == OmniboxInput.Scope.closed.prefix(in: settings) { return .filter(.closed, rest) }
+            if let scope = OmniboxInput.Scope(rawValue: head), scope != .closed { return .filter(scope, rest) }
             if let template = settings.keywords[head], !rest.isEmpty,
                let url = Settings.searchURL(template: template, query: rest) {
                 return .navigate(url)
             }
         }
+        let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
         if let url = urlIfAddress(text) { return .navigate(url) }
         return Settings.searchURL(template: settings.engine, query: text).map(OmniboxInput.navigate) ?? .empty
     }
@@ -71,14 +81,18 @@ public enum CleanURL {
     ]
 
     public static func clean(_ url: URL) -> URL {
-        guard var c = URLComponents(url: url, resolvingAgainstBaseURL: false), let items = c.queryItems,
-              !items.isEmpty else { return url }
+        guard var c = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              let query = c.percentEncodedQuery, !query.isEmpty else { return url }
+        // Only decode names for comparison. A queryItems round trip turns
+        // encoded '+' signs into literal '+' and changes form-style searches.
+        let items = query.split(separator: "&", omittingEmptySubsequences: false)
         let kept = items.filter { item in
-            let n = item.name.lowercased()
+            let raw = item.prefix { $0 != "=" }
+            guard let n = raw.removingPercentEncoding?.lowercased() else { return true }
             return !(n.hasPrefix("utm_") || exact.contains(n))
         }
         guard kept.count != items.count else { return url }
-        c.queryItems = kept.isEmpty ? nil : kept
+        c.percentEncodedQuery = kept.isEmpty ? nil : kept.joined(separator: "&")
         return c.url ?? url
     }
 }

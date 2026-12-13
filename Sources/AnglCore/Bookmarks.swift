@@ -98,9 +98,19 @@ public struct BookmarkStore: Codable, Sendable {
     /// Searches leaf titles and URLs for every term.
     public func search(_ text: String, limit: Int) -> [Bookmark] {
         let terms = text.lowercased().split(whereSeparator: { $0.isWhitespace }).map(String.init)
-        return flattened().filter { bookmark in
-            let value = (bookmark.title + " " + (bookmark.url ?? "")).lowercased()
-            return terms.allSatisfy { value.contains($0) }
-        }.prefix(max(0, limit)).map { $0 }
+        var matches: [Bookmark] = []
+        func search(_ items: [Bookmark]) {
+            for item in items {
+                guard matches.count < limit else { return }
+                guard let url = item.url else { search(item.children ?? []); continue }
+                if !terms.isEmpty {
+                    let value = (item.title + " " + url).lowercased()
+                    guard terms.allSatisfy({ value.contains($0) }) else { continue }
+                }
+                matches.append(item)
+            }
+        }
+        search(root)
+        return matches
     }
 }

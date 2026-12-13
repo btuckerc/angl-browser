@@ -80,7 +80,7 @@
     if (e.target instanceof HTMLMediaElement) track(e.target);
   };
   const scan = () => document.querySelectorAll("audio, video").forEach(track);
-  const watch = () => {
+  const watch = (scanned = false) => {
     const needed = factor !== 1 || muted;
     if (needed === watching) return;
     watching = needed;
@@ -90,7 +90,7 @@
     }
     if (!needed) return;
     if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", scan, { once: true });
-    else scan();
+    else if (!scanned) scan();
   };
   watch();
   // Night audio (page world) holds an element's real volume far down while it plays a copy, and caps
@@ -100,6 +100,11 @@
 
   window.__anglVolume = {
     set(f, m) {
+      if (f === factor && m === muted) {
+        // A player can start detached and join the document after both discovery events.
+        if (watching) scan();
+        return;
+      }
       factor = f;
       muted = m;
       announce();
@@ -113,7 +118,7 @@
         }
         silenced.clear();
       }
-      watch();
+      watch(true);
     },
   };
 })();

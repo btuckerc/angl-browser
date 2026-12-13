@@ -104,7 +104,7 @@ final class ThemeTests: XCTestCase {
     /// Every accent swatch Settings offers, picked for dark, reads as link text in light (4.5:1 on the
     /// light backgrounds) and still marks the selected row (3:1). An accent that already passes is drawn as written.
     func testLightAccentReadsAsText() throws {
-        for hex in ["#ffffff", "#55c3e8", "#f5d90a", "#ff4fa3"] {
+        for hex in ["#ffffff", "#77a7ff", "#55c3e8", "#f5d90a", "#ff4fa3"] {
             let light = try Theme.layered(user: ["color": ["accent": hex]]).resolved(dark: false).color
             for bg in [light.bg.base, light.bg.sidebar, light.bg.raised] {
                 XCTAssertGreaterThanOrEqual(try XCTUnwrap(contrastRatio(light.accent, bg)), 4.5, hex)
@@ -113,6 +113,45 @@ final class ThemeTests: XCTestCase {
         }
         XCTAssertEqual(try Theme.layered(user: ["color": ["accent": "#ffffff"]]).resolved(dark: true).color.accent, "#ffffff")
         XCTAssertEqual(Theme().resolved(dark: false).color.accent, Theme.Colors.light.accent)
+    }
+
+    func testNeutralStructureAndSelectedTextContrast() throws {
+        for var colors in [Theme.Colors(), Theme.Colors.light] {
+            let separator = colors.resolvedBorder
+            colors.accent = "#ff4fa3"
+            XCTAssertEqual(colors.resolvedBorder, separator)
+            colors.border = "#123456"
+            XCTAssertEqual(colors.resolvedBorder, "#123456")
+            for text in [colors.fg.primary, colors.fg.secondary, colors.fg.muted] {
+                XCTAssertGreaterThanOrEqual(try XCTUnwrap(contrastRatio(text, colors.bg.selected)), 4.5)
+            }
+        }
+    }
+
+    func testRowSelectionContrastAndCustomColors() throws {
+        for light in [false, true] {
+            var colors = Theme().resolved(dark: !light).color
+            let solid = colors.rowSelection(glass: false, light: light)
+            XCTAssertEqual(solid.fill, colors.bg.selected)
+            let glass = colors.rowSelection(glass: true, light: light)
+            XCTAssertEqual(glass.cue, colors.accent)
+            XCTAssertLessThan(try XCTUnwrap(parseHexColor(glass.fill)).a, 1)
+            for surface in [colors.bg.base, colors.bg.sidebar, colors.bg.raised] {
+                for fg in [colors.fg.primary, colors.fg.secondary] {
+                    XCTAssertGreaterThanOrEqual(try XCTUnwrap(contrastRatio(fg, glass.fill, backing: surface)), 4.5)
+                }
+                XCTAssertGreaterThanOrEqual(try XCTUnwrap(contrastRatio(glass.cue, glass.fill, backing: surface)), 3)
+            }
+            colors.accent = "#ffffff00"
+            XCTAssertEqual(colors.rowSelection(glass: true, light: light).cue, colors.fg.primary)
+            colors.bg.selected = "#78787840"
+            colors.accent = colors.bg.sidebar
+            let custom = colors.rowSelection(glass: true, light: light)
+            XCTAssertEqual(custom.fill, colors.bg.selected)
+            XCTAssertEqual(custom.cue, colors.fg.primary)
+        }
+        XCTAssertEqual(try XCTUnwrap(contrastRatio("#000", "#ffffff00", backing: "#000")), 1)
+        XCTAssertEqual(try XCTUnwrap(contrastRatio("#000", "#ffffff00", backing: "#fff")), 21)
     }
 
     func testRadiusAndGlassDefaultsAndOverrides() throws {

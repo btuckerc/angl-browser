@@ -13,7 +13,7 @@ const SECTIONS = [
   ['advanced', 'Advanced'],
 ];
 
-const state = { settings: null, defaults: null, theme: null, themeDefaults: null, capabilities: {}, blocking: null, account: null, engines: [], keys: [] };
+const state = { settings: null, defaults: null, theme: null, themeDefaults: null, glassRestriction: '', capabilities: {}, blocking: null, account: null, engines: [], keys: [] };
 // What survives a re-render: user-opened disclosures, the deep-linked row, the last focus.
 const view = { open: {}, revealed: null, lastFocus: null };
 let units = [];
@@ -119,15 +119,18 @@ function layout() {
     ]],
     ['appearance', [
       group('Color', [
-        T('color.accent', 'Accent', null, { kind: 'accent', keywords: 'accent interface white blue yellow pink colour tint swatches custom' }),
+        T('appearance', 'Appearance', 'Choose a light or dark interface, or follow macOS.', {
+          options: [['system', 'System'], ['light', 'Light'], ['dark', 'Dark']], keywords: 'mode contrast theme automatic',
+        }),
+        T('color.accent', 'Accent', null, { kind: 'accent', keywords: 'accent interface white blue cyan yellow pink colour tint swatches custom' }),
       ]),
       group('Shape & material', [
         T('radius', 'Browser corners', 'Sharp or rounded browser chrome. Website corners are under Pages & media.', {
           kind: 'corners', options: [[0, 'Sharp'], [8, 'Rounded']], keywords: 'corners sharp rounded radius chrome ui shape border',
         }),
-        T('window.glass', 'Liquid Glass panels', 'Translucent floating panels on macOS 26+. Falls back to solid with Reduce Transparency or Increase Contrast.', {
-          keywords: 'liquid glass translucent blur floating palette material macos tahoe',
-          warn: (v) => v && !state.capabilities.liquidGlass ? 'Liquid Glass needs macOS 26; panels stay solid.' : null,
+        T('window.glass', 'Liquid Glass', 'Use translucent material for the sidebar, address fields and floating panels.', {
+          keywords: 'liquid glass translucent blur floating palette material sidebar address bar macos tahoe reduce transparency increase contrast',
+          warn: (v) => v && state.glassRestriction,
         }),
       ]),
       group('Address bar', [
@@ -143,6 +146,15 @@ function layout() {
         }),
       ]),
       group('Sidebar', [
+        S('tabs.siteIcons', 'Site icons', 'Used in tabs, favorites and search. Only Favicons fetches icons from sites.', {
+          options: [['favicons', 'Favicons'], ['letters', 'Initials'], ['symbols', 'Symbols']], keywords: 'icons favicon monogram letter monochrome glyph logo tab palette',
+        }),
+        S('tabs.hideNotificationCounts', 'Hide notification counts', 'Show “YouTube” for a tab named “(134) YouTube”. History and bookmarks keep the original title.', {
+          keywords: 'notifications unread badges tab titles prefixes parentheses messages count',
+        }),
+        S('tabs.hoverPreviews', 'Tab previews', 'Pause over a background tab to preview it. Unloaded tabs stay asleep.', {
+          keywords: 'hover preview thumbnail image snapshot tab sidebar',
+        }),
         T('sidebar.mode', 'In new windows', null, {
           options: [['pinned', 'Shown'], ['hidden', 'Hidden']], keywords: 'sidebar mode pinned collapsed navigation peek left edge',
         }),
@@ -573,17 +585,17 @@ function makeControl(item, kind, { id, labelID, describedBy }) {
   return { element: input, set: (v) => { delete input.dataset.dirty; input.value = v ?? ''; } };
 }
 
-// Accent presets: the Dictation app's swatches, then any custom colour.
-const ACCENTS = [['White', '#ffffff'], ['Blue', '#55c3e8'], ['Yellow', '#f5d90a'], ['Pink', '#ff4fa3']];
+// Accent presets and the system colour picker.
+const ACCENTS = [['White', '#ffffff'], ['Blue', '#77a7ff'], ['Cyan', '#55c3e8'], ['Yellow', '#f5d90a'], ['Pink', '#ff4fa3']];
 
 function accentControl(item, commit, labelID) {
   const swatches = ACCENTS.map(([name, hex]) => button('', () => commit(hex, () => {}), {
     class: 'swatch-button', 'aria-label': name, title: name,
   }));
-  swatches.forEach((swatch, i) => swatch.append(el('span', { class: 'swatch-sample', style: `background:${ACCENTS[i][1]}` }), el('span', { class: 'swatch-check', 'aria-hidden': 'true' }, '✓')));
+  swatches.forEach((swatch, i) => swatch.append(el('span', { class: 'swatch-sample', style: `background:${ACCENTS[i][1]}` })));
   const picker = el('input', { type: 'color', 'aria-label': 'Custom accent color' });
   picker.addEventListener('change', () => commit(picker.value, () => {}));
-  const customBox = el('label', { class: 'swatch-custom' }, picker, el('span', {}, 'Custom…'), el('span', { class: 'swatch-check', 'aria-hidden': 'true' }, '✓'));
+  const customBox = el('label', { class: 'swatch-custom' }, picker, el('span', {}, 'Custom…'));
   const chosen = el('span', { class: 'swatch-chosen' });
   const element = el('div', { class: 'swatches', role: 'group', 'aria-labelledby': labelID }, ...swatches, customBox, chosen);
   return {
@@ -1175,7 +1187,7 @@ async function load() {
     ]);
     Object.assign(state, {
       settings: settings.settings, defaults: settings.defaults, capabilities: settings.capabilities ?? {},
-      theme: theme.theme, themeDefaults: theme.defaults, blocking, account, engines: engines.items ?? [], keys: keys.items ?? [],
+      theme: theme.theme, themeDefaults: theme.defaults, glassRestriction: theme.glassRestriction, blocking, account, engines: engines.items ?? [], keys: keys.items ?? [],
     });
     render();
     followHash();
@@ -1189,6 +1201,7 @@ onAnglEvent('theme', () => {
   angl.call('theme.get', {}).then((reply) => {
     if (!state.theme) return;
     state.theme = reply.theme;
+    state.glassRestriction = reply.glassRestriction;
     sync();
   }).catch(() => {});
 });

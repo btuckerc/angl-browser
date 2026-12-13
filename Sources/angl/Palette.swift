@@ -4,24 +4,39 @@ import AppKit
 /// The address field and its suggestion rows: floated over a page by `PalettePanel`, or docked in an
 /// empty tab by `BlankView`. One delegate, one suggestion pipeline, one key handler for both.
 @MainActor
-final class PaletteView: FlatView, NSTextFieldDelegate {
+final class PaletteView: MaterialView, NSTextFieldDelegate {
     unowned let owner: BrowserWindowController
     let docked: Bool
     let field = URLTextField()
     private let list = SuggestionList()
-    private(set) var tabChooser = false
+    private let inputIcon = NSImageView()
+    private var inputSymbol = Suggestion.Kind.search.glyph {
+        didSet { if inputSymbol != oldValue { needsLayout = true } }
+    }
+    private var shortcuts: [(scope: OmniboxInput.Scope, button: GlyphButton, width: CGFloat)] = []
+    private let divider = PassiveFlatView()
+    private let commands = GlyphButton()
+    private var commandsWidth: CGFloat = 0
+    private var promptWidth: CGFloat = 0
+    private let noMatches = NSTextField(labelWithString: "")
+    private var showsShortcuts: Bool { !choosing && (docked || newTab) && field.stringValue.isEmpty }
+    private var footerHeight: CGFloat { showsShortcuts ? 42 : (noMatches.isHidden ? 0 : 32) }
+    private var choices: [Suggestion]?
+    var choosing: Bool { choices != nil }
     /// Commits open a new tab (⌘T, an empty Space) rather than navigating the current one.
     var newTab = false
     /// The floating panel closes on a commit or Esc; a docked field clears instead.
     var onClose: () -> Void = {}
     /// The rows changed; the host refits to `height`, keeping the field where it is.
     var onResize: () -> Void = {}
+    private var lastLayout: (height: CGFloat, footer: CGFloat, offersCommands: Bool) = (-1, 0, false)
     private var caret: PromptCaret?
 
     /// Height of the input row; the text is centred in it whether or not suggestions follow.
     static let fieldBand: CGFloat = 44
     var height: CGFloat {
-        Self.fieldBand + 2 + SuggestionList.height(for: list.items.count, embedded: true, rounded: owner.style.radius > 0)
+        Self.fieldBand + 2 + footerHeight
+            + SuggestionList.height(for: list.items.count, embedded: true, rounded: owner.style.radius > 0)
     }
     var editing: Bool { field.currentEditor() != nil }
 
@@ -34,11 +49,42 @@ final class PaletteView: FlatView, NSTextFieldDelegate {
         field.isEditable = true; field.isSelectable = true
         field.isBordered = false; field.drawsBackground = false; field.focusRingType = .none
         field.usesSingleLineMode = true; field.cell?.isScrollable = true; field.cell?.wraps = false
-        field.placeholderString = "search or address (> for commands)"; field.delegate = self
+        field.placeholderString = "Search or enter address"; field.delegate = self
         field.setAccessibilityLabel("Address, search or command")
         list.embedded = true
-        addSubview(field); addSubview(list)
+        inputIcon.imageScaling = .scaleProportionallyDown
+        addSubview(inputIcon); addSubview(field); addSubview(list)
         list.onPick = { [weak self] i in self?.commitSuggestion(i) }
+        noMatches.isHidden = true
+        noMatches.lineBreakMode = .byTruncatingTail
+        addSubview(noMatches)
+        addSubview(divider)
+        commands.text = "Commands"
+        commands.setAccessibilityLabel("Search commands")
+        commands.action = { [weak self] in
+            guard let self else { return }
+            self.field.stringValue = ">"
+            self.focus()
+            self.refresh()
+        }
+        addSubview(commands)
+        let scopes: [(OmniboxInput.Scope, String)] = [
+            (.tabs, "Tabs"), (.bookmarks, "Bookmarks"), (.history, "History"), (.closed, "Closed"), (.archive, "Archive"),
+        ]
+        for (scope, name) in scopes {
+            let button = GlyphButton()
+            button.text = name
+            button.alignsInlineSymbol = true
+            button.action = { [weak self] in
+                guard let self else { return }
+                self.field.stringValue = scope.prefix(in: self.owner.browser.settings.search) + " "
+                self.window?.makeFirstResponder(self.field)
+                self.field.currentEditor()?.selectedRange = NSRange(location: self.field.stringValue.utf16.count, length: 0)
+                self.refresh()
+            }
+            shortcuts.append((scope, button, 0))
+            addSubview(button)
+        }
         if docked {
             let caret = PromptCaret(view: self)
             self.caret = caret
@@ -50,17 +96,23 @@ final class PaletteView: FlatView, NSTextFieldDelegate {
     required init?(coder: NSCoder) { fatalError() }
 
     func load(prefill: String?, newTab: Bool) {
-        tabChooser = false
-        field.placeholderString = "search or address (> for commands)"
+        choices = nil
+        field.placeholderString = "Search or enter address"
         self.newTab = newTab; field.stringValue = prefill ?? ""; refresh()
     }
 
-    func loadTabChooser() {
-        tabChooser = true
+    func loadChooser(_ items: [Suggestion], prompt: String) {
+        choices = items
+        inputSymbol = items.first?.kind == .heading ? "text.alignleft" : "rectangle.split.2x1"
         newTab = false
         field.stringValue = ""
-        field.placeholderString = "split with a tab in this Space"
+        field.placeholderString = prompt
         refresh()
+    }
+
+    func discardChoices() {
+        choices = nil
+        list.items = []
     }
 
     /// Keyboard into the field. A prefilled address is selected, so typing replaces it; a `>` prefill
@@ -75,21 +127,17 @@ final class PaletteView: FlatView, NSTextFieldDelegate {
         if field.stringValue == ">" { editor.selectedRange = NSRange(location: 1, length: 0) } else { editor.selectAll(nil) }
     }
 
-    private func chooserItems(_ query: String) -> [Suggestion] {
-        let terms = query.lowercased().split(whereSeparator: \.isWhitespace)
+    func loadTabChooser() {
         let nodes = owner.tree.allTabs.compactMap { node -> Suggestion? in
             guard node.id != owner.active?.node.id else { return nil }
-            let title = owner.liveTab(node)?.displayTitle
-                ?? (node.title.isEmpty ? node.url.map(Omnibox.display) ?? "New Tab" : node.title)
+            let title = owner.titleForTab(node, live: owner.liveTab(node))
             let url = node.url.map(Omnibox.display) ?? ""
-            let haystack = (title + " " + (node.url?.absoluteString ?? "")).lowercased()
-            guard terms.allSatisfy({ haystack.contains($0) }) else { return nil }
-            return Suggestion(kind: .tab, title: title, detail: url, hint: "◫") { [weak self] _ in
-                self?.close()
-                self?.owner.split(with: node)
+            return Suggestion(kind: .tab, title: title, detail: url, hint: "", edit: node.url) { [weak owner] _ in
+                guard let owner, owner.tree.node(node.id) === node else { return }
+                owner.split(with: node)
             }
         }
-        return nodes
+        loadChooser(nodes, prompt: "split with a tab in this Space")
     }
 
     /// After a commit: the panel goes away; the docked field empties and stays where it is.
@@ -102,37 +150,115 @@ final class PaletteView: FlatView, NSTextFieldDelegate {
         super.layout()
         let font = field.font ?? owner.style.monoLarge
         let fh = ceil(font.ascender - font.descender + font.leading) + 2
-        field.frame = NSRect(x: 16, y: 1 + ((Self.fieldBand - fh) / 2).rounded(), width: bounds.width - 32, height: fh)
-        list.frame = NSRect(x: 1, y: 1 + Self.fieldBand, width: bounds.width - 2, height: max(0, bounds.height - Self.fieldBand - 2))
+        let room = bounds.width - 46 - promptWidth - 10
+        let showCommand = !choosing && field.stringValue.isEmpty && room >= 24
+        commands.isHidden = !showCommand
+        let buttonWidth = room >= commandsWidth ? commandsWidth : 24
+        if showCommand {
+            commands.centeredLabel = buttonWidth > 24
+            commands.frame = NSRect(x: bounds.width - 10 - buttonWidth, y: 11, width: buttonWidth, height: 24)
+        }
+        let fieldWidth = bounds.width - 46 - (showCommand ? buttonWidth + 8 : 0)
+        field.frame = NSRect(x: 34, y: 1 + ((Self.fieldBand - fh) / 2).rounded(), width: max(0, fieldWidth), height: fh)
+        // Use the field's cap line and the suggestion rows' 16 pt icon column.
+        let lift = inputSymbol == Suggestion.Kind.search.glyph ? Suggestion.searchIconLift : 0
+        let centerY = field.frame.minY + field.firstBaselineOffsetFromTop - font.capHeight / 2 - lift
+        inputIcon.frame = backingAlignedRect(NSRect(x: 12, y: centerY - 8, width: 16, height: 16), options: .alignAllEdgesNearest)
+        list.frame = NSRect(x: 1, y: 1 + Self.fieldBand, width: bounds.width - 2,
+                            height: max(0, bounds.height - Self.fieldBand - 2 - footerHeight))
         list.isHidden = list.items.isEmpty
+        if !noMatches.isHidden {
+            noMatches.frame = NSRect(x: 16, y: list.frame.maxY + 6, width: max(0, bounds.width - 32),
+                                     height: ceil(noMatches.intrinsicContentSize.height))
+        }
+        // Keep every scope reachable when the window gets narrow.
+        let show = showsShortcuts
+        divider.isHidden = !show
+        if show { divider.frame = NSRect(x: 10, y: list.frame.maxY, width: max(0, bounds.width - 20), height: 1) }
+        let gap: CGFloat = 5
+        let count = CGFloat(shortcuts.count)
+        let available = max(0, bounds.width - 20 - (count - 1) * gap)
+        let textWidth = shortcuts.reduce(0) { $0 + $1.width }
+        let compact = available < textWidth
+        let withIcons = available >= textWidth + GlyphButton.labelImageWidth * count
+        var x: CGFloat = 10
+        for (index, shortcut) in shortcuts.enumerated() {
+            let (scope, button, width) = shortcut
+            button.isHidden = !show
+            guard show else { continue }
+            let w = compact
+                ? (available * CGFloat(index + 1) / count).rounded() - (available * CGFloat(index) / count).rounded()
+                : width + (withIcons ? GlyphButton.labelImageWidth : 0)
+            button.centeredLabel = !compact
+            button.image = compact || withIcons ? owner.style.symbol(scope.symbol, size: 11) : nil
+            button.frame = NSRect(x: x, y: list.frame.maxY + 8, width: w, height: 26)
+            x += w + gap
+        }
         caret?.update()
     }
 
     /// Bookmark edits from a row's context menu show up in the open list.
-    func bookmarksChanged() { if !tabChooser { refresh() } }
+    func bookmarksChanged() { if !choosing { refresh() } }
     func controlTextDidChange(_ obj: Notification) { refresh() }
     func controlTextDidEndEditing(_ obj: Notification) { if docked { focusChanged() } }
 
     private func refresh() {
         list.style = owner.style
-        // The empty tab's own field stays bare until typed into; the floating palette offers recent tabs.
-        list.items = tabChooser ? chooserItems(field.stringValue)
-            : docked && field.stringValue.isEmpty ? [] : Suggestions.compute(field.stringValue, window: owner, recents: !docked)
-        if !tabChooser { owner.preconnect(list.current?.preconnect, newTab: newTab) }
-        onResize()
-        needsLayout = true
+        // The floating palette also offers recent tabs before typing.
+        noMatches.isHidden = true
+        if let choices {
+            let terms = field.stringValue.lowercased().split(whereSeparator: \.isWhitespace)
+            list.items = terms.isEmpty ? choices : choices.filter { item in
+                let text = (item.title + " " + (item.edit?.absoluteString ?? item.detail)).lowercased()
+                return terms.allSatisfy { text.contains($0) }
+            }
+            if list.items.isEmpty {
+                noMatches.stringValue = "No matches"
+                noMatches.isHidden = false
+            }
+        } else {
+            let input = Omnibox.parse(field.stringValue, settings: owner.browser.settings.search)
+            list.items = docked && field.stringValue.isEmpty ? []
+                : Suggestions.compute(field.stringValue, window: owner, recents: !docked, parsed: input)
+            switch input {
+            case .filter(let scope, _):
+                inputSymbol = scope.symbol
+                if list.items.isEmpty {
+                    noMatches.stringValue = switch scope {
+                    case .tabs: "No matching tabs"
+                    case .bookmarks: "No matching bookmarks"
+                    case .history: "No matching history"
+                    case .closed: "No matching closed tabs"
+                    case .archive: "No matching archived tabs"
+                    }
+                    noMatches.isHidden = false
+                }
+            case .command: inputSymbol = "command"
+            default: inputSymbol = Suggestion.Kind.search.glyph
+            }
+        }
+        updateFocusStyle()
+        if showsShortcuts {
+            for (scope, button, _) in shortcuts {
+                button.toolTip = "Search \(button.text ?? "") (\(scope.prefix(in: owner.browser.settings.search)) then Space)"
+            }
+        }
+        if !choosing { owner.preconnect(list.current?.preconnect, newTab: newTab) }
+        // Suggestion rows redraw independently. Refit only if the surrounding controls change.
+        let layout = (height, footerHeight, !choosing && field.stringValue.isEmpty)
+        if lastLayout != layout {
+            let resize = lastLayout.height != layout.0
+            lastLayout = layout
+            if resize { onResize() }
+            needsLayout = true
+        }
     }
 
-    /// The docked border is the accent only while the field has the keyboard. Deferred: the field editor
-    /// is still attached when the end-of-editing notification arrives.
+    /// Defer until AppKit has removed the field editor on end-of-editing.
     private func focusChanged() {
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
-            if !self.docked, self.owner.style.glass {
-                self.borderColor = nil
-            } else {
-                self.borderColor = self.docked && !self.editing ? self.owner.style.border : self.owner.style.accent
-            }
+            self.updateFocusStyle()
         }
         caret?.update()
     }
@@ -141,16 +267,16 @@ final class PaletteView: FlatView, NSTextFieldDelegate {
         switch selector {
         case #selector(NSResponder.moveDown(_:)), #selector(NSResponder.moveUp(_:)):
             list.move(selector == #selector(NSResponder.moveDown(_:)) ? 1 : -1)
-            if !tabChooser, let s = list.current { owner.preconnect(s.preconnect, newTab: newTab) }
+            if !choosing, let s = list.current { owner.preconnect(s.preconnect, newTab: newTab) }
             return true
         case #selector(NSResponder.moveRight(_:)):
-            guard !tabChooser, OmniboxEditing.takeIntoField(list.keyed ? list.current : nil, field: field) else { return false }
+            guard !choosing, OmniboxEditing.takeIntoField(list.keyed ? list.current : nil, field: field) else { return false }
             refresh()
             return true
         case #selector(NSResponder.insertNewline(_:)), #selector(NSResponder.insertNewlineIgnoringFieldEditor(_:)):
             if let s = list.current {
-                if tabChooser { s.act(.current) } else { run(s, disposition()) }
-            } else if !tabChooser {
+                run(s, disposition())
+            } else if !choosing {
                 OmniboxEditing.commit(field.stringValue, window: owner, disposition: disposition(), close: close)
             }
             return true
@@ -170,7 +296,7 @@ final class PaletteView: FlatView, NSTextFieldDelegate {
 
     private func commitSuggestion(_ i: Int) {
         if list.items.indices.contains(i) {
-            if tabChooser { list.items[i].act(.current) } else { run(list.items[i], disposition()) }
+            run(list.items[i], disposition())
         }
     }
 
@@ -178,20 +304,61 @@ final class PaletteView: FlatView, NSTextFieldDelegate {
         OmniboxEditing.run(s, disposition: d, close: close)
     }
 
+    private func updateFocusStyle() {
+        let s = owner.style
+        borderColor = s.glass ? nil : (docked && editing ? s.accent : s.border)
+        let icon = s.symbol(inputSymbol, tint: !docked || editing ? s.accent : s.secondary)
+        if inputIcon.image !== icon { inputIcon.image = icon }
+    }
+
     func applyStyle() {
         let s = owner.style
         cornerRadius = s.radius
-        let glassPanel = !docked && s.glass
-        fill = glassPanel ? nil : s.raised
-        edges = glassPanel ? [] : .all
-        borderColor = glassPanel ? nil : (docked && !editing ? s.border : s.accent)
-        field.font = s.monoLarge; field.textColor = s.primary
+        // Floating palettes already have a material supplied by their panel.
+        setMaterial(docked && owner.dockedField && s.glass, tint: s.raised.withAlphaComponent(0.60), radius: s.radius)
+        fill = s.glass ? nil : s.raised
+        edges = s.glass ? [] : .all
+        field.font = docked && s.theme.window.caret == .block ? s.monoLarge : s.uiLarge
+        field.textColor = s.primary
+        let prompt = "Search or enter address" as NSString
+        promptWidth = ceil(prompt.size(withAttributes: [.font: field.font ?? s.uiLarge]).width) + 6
+        commandsWidth = ceil(("Commands" as NSString).size(withAttributes: [.font: s.uiSmall]).width) + 16 + GlyphButton.labelImageWidth
+        commands.image = s.symbol("greaterthan", size: 10, weight: .semibold)
+        commands.toolTip = Commands.chord("palette").map { "Search commands (\($0.label))" } ?? "Search commands"
+        divider.fill = s.paletteDivider
+        noMatches.font = s.uiSmall
+        noMatches.textColor = s.secondary
+        updateFocusStyle()
+        let hover = s.primary.withAlphaComponent(0.125)
+        for button in [commands] + shortcuts.map(\.button) {
+            button.font = s.uiSmall
+            button.tint = button === commands ? s.secondary : s.primary
+            button.restingFill = s.rowHover
+            button.hoverFill = hover
+            button.cornerRadius = s.smallRadius
+        }
+        for index in shortcuts.indices {
+            let button = shortcuts[index].button
+            shortcuts[index].width = ceil(((button.text ?? "") as NSString).size(withAttributes: [.font: s.uiSmall]).width) + 16
+        }
         (field.cell as? PromptCell)?.prompt = docked && owner.browser.theme.window.caret == .block ? s : nil
         caret?.color = s.accent
         focusChanged()
         // Restyle the rows in place: rebuilding them would put the selection Return acts on back at row 0.
         list.style = s; list.needsDisplay = true
         onResize(); needsLayout = true
+    }
+}
+
+private extension OmniboxInput.Scope {
+    var symbol: String {
+        switch self {
+        case .tabs: Suggestion.Kind.tab.glyph
+        case .bookmarks: Suggestion.Kind.bookmark.glyph
+        case .history: Suggestion.Kind.history.glyph
+        case .closed: Suggestion.Kind.closed.glyph
+        case .archive: Suggestion.Kind.archive.glyph
+        }
     }
 }
 
@@ -227,7 +394,12 @@ final class PalettePanel: NSPanel {
         present()
     }
 
-    var showsTabChooser: Bool { isVisible && view.tabChooser }
+    func showHeadings(_ items: [Suggestion]) {
+        view.loadChooser(items, prompt: "jump to a heading")
+        present()
+    }
+
+    var showsChooser: Bool { isVisible && view.choosing }
 
     private func present() {
         guard let parent = owner.window else { return }
@@ -254,7 +426,7 @@ final class PalettePanel: NSPanel {
     }
 
     func closePalette() {
-        parent?.removeChildWindow(self); orderOut(nil); owner.focusContent()
+        parent?.removeChildWindow(self); orderOut(nil); view.discardChoices(); owner.focusContent()
     }
     @objc private func windowResigned() { if isVisible { closePalette() } }
 
@@ -387,11 +559,12 @@ final class PromptCaret: NSObject {
         block.frame = view.backingAlignedRect(r, options: .alignAllEdgesNearest)
         let live = editor != nil && view.window?.isKeyWindow == true
         block.alphaValue = live ? 1 : 0.5
-        if restart { lit = true }
+        let blink = live && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        if restart || !blink { lit = true }
         block.isHidden = !lit
         editor?.invert(live && lit ? view.owner.style.base : nil)
         timer?.invalidate(); timer = nil
-        guard live, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
+        guard blink else { return }
         timer = Timer.scheduledTimer(withTimeInterval: 0.53, repeats: false) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self else { return }
@@ -436,12 +609,13 @@ final class SidebarPaletteHeader: FlatView, NSGestureRecognizerDelegate {
     weak var owner: BrowserWindowController?
     private let back = GlyphButton(size: 24), forward = GlyphButton(size: 24), reload = GlyphButton(size: 24)
     private let hide = GlyphButton(size: 24)
-    private let pill = FlatView(), square = FlatView(), url = AddressLabel(labelWithString: ""), site = GlyphButton(size: 22)
+    private let pill = FlatView(), identity = AddressIcon(), url = AddressLabel(labelWithString: ""), site = GlyphButton(size: 22)
 
     override init(frame: NSRect) {
         super.init(frame: frame)
+        clipsToBounds = true
         for v in [back, forward, reload, hide, pill] { addSubview(v) }
-        pill.addSubview(square); pill.addSubview(url); pill.addSubview(site)
+        pill.addSubview(identity); pill.addSubview(url); pill.addSubview(site)
         back.toolTip = "Back (⌘[)"; forward.toolTip = "Forward (⌘])"; reload.toolTip = "Reload (⌘R)"
         site.toolTip = "Site settings (⇧⌘I)"
         back.action = { [weak self] in self?.owner?.active?.webView?.goBack() }
@@ -454,7 +628,7 @@ final class SidebarPaletteHeader: FlatView, NSGestureRecognizerDelegate {
         click.delegate = self
         pill.addGestureRecognizer(click)
     }
-    /// The pill opens the palette, except over the gear site button, which must get its own click.
+    /// The pill opens the palette, except over the site button, which must get its own click.
     func gestureRecognizer(_ g: NSGestureRecognizer, shouldAttemptToRecognizeWith event: NSEvent) -> Bool {
         !site.bounds.contains(site.convert(event.locationInWindow, from: nil))
     }
@@ -463,9 +637,9 @@ final class SidebarPaletteHeader: FlatView, NSGestureRecognizerDelegate {
         guard let w = window else { return .zero }; return w.convertToScreen(site.convert(site.bounds, to: nil))
     }
     func applyStyle() {
-        guard let o = owner else { return }; fill = o.style.sidebar
+        guard let o = owner else { return }
         for b in [back, forward, reload, hide, site] {
-            b.tint = o.style.secondary; b.hoverFill = o.style.raised; b.cornerRadius = o.style.smallRadius
+            b.tint = o.style.secondary; b.hoverFill = o.style.rowHover; b.cornerRadius = o.style.smallRadius
         }
         let sidebarKey = Commands.sidebarShortcutLabel
         let keySuffix = sidebarKey.isEmpty ? "" : " (\(sidebarKey))"
@@ -477,38 +651,52 @@ final class SidebarPaletteHeader: FlatView, NSGestureRecognizerDelegate {
         reload.image = o.style.symbol(o.active?.isLoading == true ? "xmark" : "arrow.clockwise")
         reload.toolTip = o.active?.isLoading == true ? "Stop (⌘.)" : "Reload (⌘R)"
         reload.isEnabled = o.active != nil
-        pill.fill = o.style.raised; pill.borderColor = o.style.border; pill.edges = .all; pill.cornerRadius = o.style.smallRadius
-        square.fill = o.style.workspaceColor(o.active?.container.color ?? o.workspace.color)
-        square.cornerRadius = o.style.tinyRadius
-        site.image = o.style.symbol("gearshape", size: o.style.glyph - 3)
+        pill.fill = o.style.glass ? o.style.primary.withAlphaComponent(0.085) : o.style.raised
+        pill.borderColor = o.style.glass ? nil : o.style.border
+        pill.edges = o.style.glass ? [] : .all
+        pill.cornerRadius = o.style.radius
+        identity.update(o.active, style: o.style)
+        site.hoverFill = o.style.primary.withAlphaComponent(0.12)
+        site.image = o.style.symbol("slider.horizontal.3", size: o.style.glyph - 3)
         let text = o.active?.url.map(Omnibox.display) ?? ""
         // One line, cut with an ellipsis: without the paragraph style the label word-wraps at "/" and the
         // second line is clipped away ("angl://downloads" showed as "angl://").
         let para = NSMutableParagraphStyle(); para.lineBreakMode = .byTruncatingTail
-        let a = NSMutableAttributedString(string: text, attributes: [.font:o.style.monoSmall,.foregroundColor:o.style.secondary,.paragraphStyle:para])
+        let a = NSMutableAttributedString(string: text, attributes: [.font:o.style.ui,.foregroundColor:o.style.secondary,.paragraphStyle:para])
         if let host = o.active?.url?.host(), let range = text.range(of: host) { a.addAttribute(.foregroundColor, value:o.style.primary, range:NSRange(range,in:text)) }
         if url.attributedStringValue != a { url.attributedStringValue = a; needsLayout = true }
         let web = o.active?.url.map { $0.scheme == "http" || $0.scheme == "https" } ?? false
         site.isEnabled = web
         site.tint = (o.active?.url.map { !Browser.shared.policy(for: $0).javascript } ?? false) && web ? o.style.warn : o.style.secondary
     }
-    /// Row 1: traffic-light gap + back/forward/reload (a window drag area). Row 2: the address pill.
-    static let height: CGFloat = 36 + 30
+    // Keep the navigation buttons together at their full hit size. If they won't fit after
+    // the window controls and sidebar toggle, give them their own row above the address.
+    private var leadingInset: CGFloat { window?.styleMask.contains(.fullScreen) == true ? 8 : 72 }
+    private let button: CGFloat = 24, trailing: CGFloat = 5, addressBand: CGFloat = 34
+    func height(for width: CGFloat) -> CGFloat {
+        let fits = width >= leadingInset + 4 * button + 2 + trailing
+        return 36 + (fits ? 0 : 30) + addressBand
+    }
 
     override func layout() {
         super.layout()
-        // Sidebar toggle right after the traffic lights (Safari's spot); history buttons flush right.
-        let inset: CGFloat = window?.styleMask.contains(.fullScreen) == true ? 8 : 72
-        let y: CGFloat = (36 - 24) / 2, w: CGFloat = 24, right = bounds.width - 6
-        hide.frame = NSRect(x: inset, y: y, width: w, height: 24)
-        reload.frame = NSRect(x: max(hide.frame.maxX + 2 * w + 2, right - w), y: y, width: w, height: 24)
-        forward.frame = NSRect(x: reload.frame.minX - w, y: y, width: w, height: 24)
-        back.frame = NSRect(x: forward.frame.minX - w, y: y, width: w, height: 24)
-        pill.frame = NSRect(x: 8, y: 36, width: max(40, bounds.width - 16), height: 24)
-        square.frame = NSRect(x: 7, y: 7, width: 10, height: 10)
-        site.frame = NSRect(x: pill.bounds.width - 23, y: 1, width: 22, height: 22)
+        let pillY = height(for: bounds.width) - addressBand
+        let stacked = pillY > 36
+        let right = bounds.width - trailing
+        hide.frame = NSRect(x: stacked ? right - button : leadingInset, y: 6, width: button, height: button)
+        let start = stacked ? floor((bounds.width - 3 * button) / 2) : right - 3 * button
+        for (index, control) in [back, forward, reload].enumerated() {
+            control.frame = NSRect(x: start + CGFloat(index) * button, y: pillY - 30, width: button, height: button)
+        }
+        // Match the tab rows' edges, favicon, title and trailing action column.
+        let rounded = pill.cornerRadius > 0
+        let inset: CGFloat = rounded ? 5 : 0
+        pill.frame = NSRect(x: inset, y: pillY, width: max(40, bounds.width - 2 * inset), height: 28)
+        identity.frame = NSRect(x: rounded ? 7 : 8, y: 6, width: 16, height: 16)
+        site.frame = NSRect(x: pill.bounds.width - (rounded ? 25 : 26), y: 2, width: button, height: button)
         let fh = ceil(url.intrinsicContentSize.height)
-        url.frame = NSRect(x: 24, y: (24 - fh) / 2, width: max(0, site.frame.minX - 28), height: fh)
+        let textX = identity.frame.maxX + 6
+        url.frame = NSRect(x: textX, y: (28 - fh) / 2, width: max(0, site.frame.minX - textX - 3), height: fh)
     }
     override func mouseDown(with event: NSEvent) { if event.clickCount == 2 { window?.performZoom(nil) } else { window?.performDrag(with: event) } }
     @objc private func openPalette() { owner?.openAddressPalette(prefill: owner?.active?.url?.absoluteString, newTab: false) }

@@ -17,7 +17,7 @@
   const MARK = 'angl-original';
   const MARKED = /[?&]angl-original(?:[=&]|$)/;
   const split = url => { const h = url.indexOf('#'); return h < 0 ? [url, ''] : [url.slice(0, h), url.slice(h)]; };
-  const isMarked = url => MARKED.test(split(url)[0]);
+  const isMarked = url => url.includes(MARK) && MARKED.test(split(url)[0]);
   const marked = url => { const [base, fragment] = split(url); return `${base}${base.includes('?') ? '&' : '?'}${MARK}${fragment}`; };
   const LARGE = new Set(['hq720', 'maxresdefault', 'sddefault']);
   // [file, width of the video picture, letterboxed 4:3]. YouTube asks for 720 px cards (hq720)
@@ -38,11 +38,16 @@
 
   const state = new WeakMap(); // img → { source, original (marked), id, steps, key, step, frame, showing, fit, failed }
   const known = new Map();   // `${id}|${first still}` → working step, or -1 when none loads
+  // An infinite feed shouldn't retain a key for every video ever scrolled past.
+  const remember = (key, step) => {
+    known.set(key, step);
+    if (known.size > 512) known.delete(known.keys().next().value);
+  };
   const listening = new WeakSet();
   // Every img ever taken over, weakly, so stop() also reaches cards YouTube has detached to reuse.
   const owned = new Set();
   let prune = 1000;
-  let host = null, button = null, hovered = null, rect = null, moved = 0; // the hover button
+  let host = null, button = null, hovered = null, rect = null; // the hover button
 
   // Every URL the img may load: srcset and a <picture>'s sources win over src, and the browser
   // picks among their candidates by density, so a thumbnail anywhere there counts. Taking the
@@ -91,7 +96,7 @@
     const s = state.get(img);
     if (!s || s.showing !== 'frame') return;
     if (++s.step < s.steps.length) { setFrame(img, s); return; }
-    known.set(s.key, -1);
+    remember(s.key, -1);
     s.failed = true;
     setOriginal(img, s);
     if (hovered === img) hide();
@@ -102,26 +107,38 @@
     const s = state.get(img);
     if (!s || s.showing !== 'frame' || s.frame !== img.src) return;
     if (img.naturalWidth <= 120) failed(img);
-    else known.set(s.key, s.step);
+    else remember(s.key, s.step);
   };
   const onError = e => {
     const img = e.currentTarget;
     if (state.get(img)?.frame === img.src) failed(img);
   };
 
-  const check = img => {
-    const urls = candidates(img);
-    if (!urls.length) return;
+  const check = (img, seen) => {
+    if (seen) {
+      if (seen.has(img)) return;
+      seen.add(img);
+    }
+    // Most images have a single src. Skip candidate parsing and allocation for those,
+    // especially when the observer reports our own replacement.
+    const urls = img.hasAttribute('srcset') || img.parentElement?.tagName === 'PICTURE' ? candidates(img) : null;
+    const firstURL = urls ? urls[0] : img.src;
+    if (!firstURL) return;
+    const single = !urls || urls.length === 1;
     const s = state.get(img);
-    if (s && urls.length === 1 && urls[0] === s.frame) {
+    if (s && single && firstURL === s.frame) {
       // Its load may have failed while detached and unobserved.
       if (img.complete && img.naturalWidth <= 120) failed(img);
       return;
     }
-    if (urls.length === 1 && isMarked(urls[0])) return;
-    if (s) { img.style.objectFit = s.fit; state.delete(img); }
-    let m = null, src = '';
-    for (const url of urls) if (!isMarked(url) && (m = THUMB.exec(url))) { src = url; break; }
+    if (single && isMarked(firstURL)) return;
+    if (s) {
+      if (hovered === img) hide();
+      img.style.objectFit = s.fit;
+      state.delete(img);
+    }
+    const src = single ? firstURL : urls.find(url => THUMB.test(url) && !isMarked(url));
+    const m = src && THUMB.exec(src);
     if (!m) return;
     const first = firstStill(LARGE.has(m[2].toLowerCase()));
     const key = `${m[1]}|${first}`;
@@ -153,24 +170,32 @@
   const BACKGROUND = '[style*="ytimg.com/vi"]';
   const pictureImgs = source => (source.parentElement?.tagName === 'PICTURE' ? source.parentElement.getElementsByTagName('img') : []);
 
-  const scan = node => {
+  const scan = (node, seen) => {
     if (node.nodeType !== 1) return;
-    if (node.tagName === 'IMG') { check(node); return; }
-    if (node.tagName === 'SOURCE') { for (const img of pictureImgs(node)) check(img); return; }
+    if (node.tagName === 'IMG') { check(node, seen); return; }
+    if (node.tagName === 'SOURCE') { for (const img of pictureImgs(node)) check(img, seen); return; }
     if (node.hasAttribute('style')) checkBackground(node);
     if (!node.firstElementChild) return;
-    for (const img of node.getElementsByTagName('img')) check(img);
+    for (const img of node.getElementsByTagName('img')) check(img, seen);
     for (const el of node.querySelectorAll(BACKGROUND)) checkBackground(el);
   };
   const observer = new MutationObserver(records => {
+    // A single inserted card can also report its picture sources and src changes.
+    // Read the final sources once per image. Avoid sets for single and style-only batches.
+    let seen;
     for (const r of records) {
       if (r.type === 'attributes') {
         const t = r.target;
-        if (r.attributeName === 'style') checkBackground(t);
-        else if (t.tagName === 'IMG') check(t);
-        else if (t.tagName === 'SOURCE') for (const img of pictureImgs(t)) check(img);
+        if (r.attributeName === 'style') { checkBackground(t); continue; }
+        if (records.length > 1) seen ??= new Set();
+        if (t.tagName === 'IMG') check(t, seen);
+        else if (t.tagName === 'SOURCE') for (const img of pictureImgs(t)) check(img, seen);
       }
-      else for (const n of r.addedNodes) scan(n);
+      else for (const n of r.addedNodes) {
+        if (n.nodeType !== 1) continue;
+        if (records.length > 1) seen ??= new Set();
+        scan(n, seen);
+      }
     }
   });
   observer.observe(document, { childList: true, subtree: true, attributes: true, attributeFilter: ['src', 'srcset', 'style'] });
@@ -200,9 +225,23 @@
     });
     document.documentElement.append(host);
   };
-  const hide = () => { hovered = null; rect = null; if (button) button.style.display = 'none'; };
+  const passive = { capture: true, passive: true };
+  const hide = () => {
+    if (!hovered) return;
+    hovered = null;
+    rect = null;
+    button.style.display = 'none';
+    removeEventListener('pointermove', move, passive);
+    removeEventListener('scroll', hide, passive);
+    removeEventListener('blur', hide);
+  };
   const place = (img, box) => {
     if (!host || !host.isConnected) build();
+    if (!hovered) {
+      addEventListener('pointermove', move, passive);
+      addEventListener('scroll', hide, passive);
+      addEventListener('blur', hide);
+    }
     hovered = img;
     rect = box.getBoundingClientRect();
     button.textContent = state.get(img).showing === 'frame' ? 'Original' : 'Frame';
@@ -216,31 +255,30 @@
     const img = box && (box.tagName === 'IMG' ? box : box.querySelector('img'));
     if (img && img !== hovered && state.get(img)?.failed === false) place(img, box);
   };
-  // YouTube's hover preview covers the thumbnail, so leaving is judged by position, not target.
+  // YouTube's hover preview covers the thumbnail. Compare against the cached bounds
+  // without requesting an animation frame or reading layout on every pointer move.
   const move = e => {
-    if (!rect || moved) return;
     const { clientX: x, clientY: y } = e;
-    moved = requestAnimationFrame(() => {
-      moved = 0;
-      if (rect && (x < rect.left || x > rect.right || y < rect.top || y > rect.bottom)) hide();
-    });
+    if (rect && (x < rect.left || x > rect.right || y < rect.top || y > rect.bottom)) hide();
   };
-  const scrolled = () => { if (rect) hide(); };
-  const passive = { capture: true, passive: true };
-  addEventListener('pointerover', over, passive);
-  addEventListener('pointermove', move, passive);
-  addEventListener('scroll', scrolled, passive);
-  addEventListener('blur', hide);
+  // Keep observing blocked image URLs in background tabs. Only the hover UI can sleep.
+  const visibility = () => {
+    if (document.hidden) {
+      hide();
+      removeEventListener('pointerover', over, passive);
+    } else addEventListener('pointerover', over, passive);
+  };
+  document.addEventListener('visibilitychange', visibility);
+  visibility();
 
   window.anglYouTubeFrames = {
     // Setting turned off (the rule list is already gone): put the originals back and let go,
     // in detached imgs too (YouTube reattaches recycled cards later, after the observer stops).
     stop() {
       observer.disconnect();
+      hide();
+      document.removeEventListener('visibilitychange', visibility);
       removeEventListener('pointerover', over, passive);
-      removeEventListener('pointermove', move, passive);
-      removeEventListener('scroll', scrolled, passive);
-      removeEventListener('blur', hide);
       host?.remove();
       for (const ref of owned) {
         const img = ref.deref();

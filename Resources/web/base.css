@@ -1,10 +1,34 @@
+/* Zero specificity lets the live angl://theme.css sheet win in either load order. */
+:where(:root) {
+  color-scheme: dark;
+  --bg-base: #1b1d21;
+  --bg-sidebar: #15171b;
+  --bg-raised: #25282e;
+  --bg-selected: #343941;
+  --fg-primary: #f1f2f4;
+  --fg-secondary: #bbc0c9;
+  --fg-muted: #9fa7b4;
+  --border: #3b3d41;
+  --accent: #55c3e8;
+  --radius: 8px;
+}
+
 :root {
-  font: 12px var(--font-ui, system-ui);
-  color: var(--fg-primary, #deddda);
-  background: var(--bg-base, #1d1d1d);
-  accent-color: var(--accent, #55c3e8);
-  --hair: 1px solid var(--border, #39545b);
+  font: max(12px, var(--font-size, 12px))/1.3 var(--font-ui, system-ui);
+  color: var(--fg-primary);
+  background: var(--bg-base);
+  accent-color: var(--accent);
+  --hair: 1px solid var(--border);
+  --sep: 1px solid color-mix(in srgb, var(--border) 65%, transparent);
+  --small-radius: min(var(--radius), 6px);
+  --control: color-mix(in srgb, var(--bg-raised) 95%, var(--fg-primary));
   --mono: var(--font-mono, "SF Mono", ui-monospace, monospace);
+}
+
+@media (prefers-contrast: more) {
+  :root {
+    --sep: var(--hair);
+  }
 }
 
 .visually-hidden {
@@ -25,8 +49,6 @@
 
 body {
   margin: 0;
-  background: var(--bg-base, #1d1d1d);
-  color: var(--fg-primary, #deddda);
 }
 
 button,
@@ -36,25 +58,33 @@ select {
   color: inherit;
 }
 
-button {
-  background: transparent;
+button,
+.link-action {
+  background: var(--control);
   border: var(--hair);
-  border-radius: var(--radius, 0);
+  border-radius: var(--small-radius);
   padding: 4px 8px;
   cursor: pointer;
+  transition: background-color 100ms;
 }
 
-button:hover {
-  background: var(--bg-raised, #242424);
+button:where(:enabled):hover,
+.link-action:hover {
+  background: var(--bg-selected);
 }
 
 button.danger {
-  color: var(--danger-strong, #e85b92);
+  color: var(--danger, #ff8eaf);
+}
+
+button:disabled {
+  color: var(--fg-muted);
+  cursor: default;
 }
 
 button[aria-pressed="true"] {
-  background: var(--bg-selected, #303030);
-  border-color: var(--accent, #55c3e8);
+  background: var(--bg-selected);
+  border-color: var(--fg-secondary);
 }
 
 /* `hidden` must win over display rules such as `.row { display: flex }`. */
@@ -64,9 +94,9 @@ button[aria-pressed="true"] {
 
 input,
 select {
-  background: var(--bg-sidebar, #181818);
+  background: var(--bg-sidebar);
   border: var(--hair);
-  border-radius: var(--radius, 0);
+  border-radius: var(--small-radius);
   padding: 4px 6px;
   min-height: 24px;
 }
@@ -74,36 +104,31 @@ select {
 input:focus,
 select:focus,
 button:focus-visible {
-  outline: 1px solid var(--accent, #55c3e8);
+  outline: 1px solid var(--accent);
   outline-offset: 1px;
 }
 
 input[type="checkbox"] {
-  appearance: none;
-  width: 12px;
-  height: 12px;
-  min-height: 12px;
+  width: 14px;
+  height: 14px;
+  min-height: 14px;
   padding: 0;
   vertical-align: middle;
   cursor: pointer;
 }
 
-input[type="checkbox"]:checked {
-  background: var(--accent, #55c3e8);
-}
-
 a {
-  color: var(--accent, #55c3e8);
+  color: var(--accent);
 }
 
 .mono,
-code,
-.url {
+code {
   font-family: var(--mono);
 }
 
 .url {
-  color: var(--fg-secondary, #a3a29f);
+  color: var(--fg-secondary);
+  font-variant-ligatures: none;
   overflow-wrap: anywhere;
 }
 
@@ -115,7 +140,7 @@ code,
 }
 
 .rail {
-  background: var(--bg-sidebar, #181818);
+  background: var(--bg-sidebar);
   border-right: var(--hair);
   padding: 16px 10px;
   /* Stays put while the section content scrolls. */
@@ -128,18 +153,13 @@ code,
 }
 
 .wordmark {
-  font-size: 16px;
-  font-weight: 700;
-  margin: 0 10px 18px;
+  font-size: 18px;
+  font-weight: 600;
+  letter-spacing: -0.025em;
 }
 
-.wordmark::after {
-  content: "";
-  display: inline-block;
-  width: 8px;
-  height: 8px;
-  background: var(--accent, #55c3e8);
-  margin-left: 4px;
+.rail .wordmark {
+  margin: 0 10px 18px;
 }
 
 .rail nav {
@@ -152,20 +172,22 @@ code,
   display: block;
   padding: 6px 10px;
   line-height: 1.35;
-  border-radius: min(var(--radius, 0px), 4px);
-  color: var(--fg-secondary, #a3a29f);
+  border-radius: var(--small-radius);
+  color: var(--fg-secondary);
   text-decoration: none;
   transition: background-color 100ms, color 100ms;
 }
 
 .rail a:hover {
-  background: var(--bg-raised, #242424);
-  color: var(--fg-primary, #deddda);
+  background: var(--bg-raised);
+  color: var(--fg-primary);
 }
 
-.rail a.active {
-  background: var(--bg-selected, #303030);
-  color: var(--fg-primary, #deddda);
+.rail a.active,
+.rail a[aria-current="location"] {
+  background: var(--bg-selected);
+  color: var(--fg-primary);
+  font-weight: 550;
 }
 
 main {
@@ -179,20 +201,28 @@ main.wide {
   max-width: none;
 }
 
+h1,
+h2,
+h3 {
+  font-weight: 600;
+}
+
 h1 {
-  font-size: 18px;
+  font-size: 20px;
+  letter-spacing: -0.02em;
   margin: 0 0 20px;
 }
 
 h2 {
-  font-size: 13px;
+  font-size: 15px;
+  letter-spacing: -0.01em;
   margin: 0 0 12px;
 }
 
 h3 {
   font-size: 12px;
   margin: 20px 0 8px;
-  color: var(--fg-secondary, #a3a29f);
+  color: var(--fg-secondary);
 }
 
 section {
@@ -205,7 +235,7 @@ section {
   align-items: center;
   gap: 10px;
   min-height: 28px;
-  border-bottom: var(--hair);
+  border-bottom: var(--sep);
   padding: 3px 0;
 }
 
@@ -215,6 +245,7 @@ section {
 
 .swatches {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
 }
@@ -223,13 +254,13 @@ section {
   width: 16px;
   height: 16px;
   padding: 0;
-  border: 1px solid var(--fg-muted, #8c8c8b);
-  border-radius: var(--radius, 0);
+  border: 1px solid var(--fg-muted);
+  border-radius: var(--radius);
   cursor: pointer;
 }
 
 .swatch.on {
-  outline: 2px solid var(--fg-primary, #deddda);
+  outline: 2px solid var(--fg-primary);
   outline-offset: 2px;
 }
 
@@ -238,16 +269,17 @@ section {
   align-items: center;
   gap: 4px;
   padding: 1px 6px 1px 2px;
-  border: 1px solid var(--fg-muted, #8c8c8b);
-  color: var(--fg-secondary, #a3a29f);
+  border: 1px solid var(--fg-muted);
+  border-radius: var(--small-radius);
+  color: var(--fg-secondary);
   font-size: 12px;
   cursor: pointer;
 }
 
 .custom-swatch.on {
-  outline: 2px solid var(--fg-primary, #deddda);
+  outline: 2px solid var(--fg-primary);
   outline-offset: 2px;
-  color: var(--fg-primary, #deddda);
+  color: var(--fg-primary);
 }
 
 .custom-swatch input[type="color"] {
@@ -272,12 +304,12 @@ table {
 th,
 td {
   text-align: left;
-  border-bottom: var(--hair);
+  border-bottom: var(--sep);
   padding: 5px 7px;
 }
 
 th {
-  color: var(--fg-secondary, #a3a29f);
+  color: var(--fg-secondary);
   font-weight: 500;
 }
 
@@ -286,8 +318,9 @@ td input {
 }
 
 .panel {
+  background: var(--bg-raised);
   border: var(--hair);
-  border-radius: var(--radius, 0);
+  border-radius: var(--radius);
   /* Plus each row's own 3px: the same 7px above the first row and below the last. */
   padding: 4px 10px;
   margin-bottom: 12px;
@@ -341,18 +374,22 @@ td input {
 /* Inline-block so the focus ring hugs the title instead of spanning the column. */
 .list td > a {
   display: inline-block;
+  color: var(--fg-primary);
+  font-weight: 500;
   max-width: 100%;
   vertical-align: bottom;
   text-decoration: none;
 }
 
-.list td > a:hover {
+.list td > a:hover,
+.list td > a:focus-visible {
+  color: var(--accent);
   text-decoration: underline;
 }
 
 .list tr:hover,
 .list tr:focus-within {
-  background: var(--bg-raised, #242424);
+  background: var(--bg-raised);
 }
 
 .list .date {
@@ -367,7 +404,7 @@ td input {
 
 /* Day headers between rows: a label, not a row. */
 .list .day td {
-  color: var(--fg-secondary, #a3a29f);
+  color: var(--fg-secondary);
   font-weight: 500;
   text-align: left;
   padding: 14px 0 2px;
@@ -382,14 +419,21 @@ td input {
   position: fixed;
   right: 16px;
   bottom: 16px;
-  background: var(--danger-strong, #e85b92);
+  z-index: 6;
+  max-width: min(420px, 100% - 32px);
+  overflow-wrap: anywhere;
+  color: var(--fg-primary);
+  background: var(--bg-raised);
+  border: var(--hair);
+  border-radius: var(--radius);
+  box-shadow: 0 3px 12px rgb(0 0 0 / 0.16);
   padding: 9px 12px;
   display: none;
 }
 
 small,
 .muted {
-  color: var(--fg-muted, #8c8c8b);
+  color: var(--fg-muted);
 }
 
 @media (max-width: 700px) {
@@ -415,6 +459,7 @@ small,
     padding: 18px;
   }
 }
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

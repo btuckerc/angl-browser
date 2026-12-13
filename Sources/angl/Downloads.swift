@@ -19,7 +19,10 @@ struct DownloadItem: Codable, Equatable {
 final class Downloads: NSObject, WKDownloadDelegate {
     private let paths: Paths
     private(set) var items: [DownloadItem]
+    private(set) var lastFinishedID: String?
     private var live: [ObjectIdentifier: (id: String, download: WKDownload, observer: NSKeyValueObservation?)] = [:]
+    /// Changes only when the list or a download's state changes, never for byte counts.
+    private(set) var revision = 0
     private var lastPost = Date.distantPast
 
     init(paths: Paths) {
@@ -84,6 +87,7 @@ final class Downloads: NSObject, WKDownloadDelegate {
         guard let entry = live.removeValue(forKey: ObjectIdentifier(download)),
               let i = items.firstIndex(where: { $0.id == entry.id }) else { return }
         items[i].state = state
+        lastFinishedID = entry.id
         if state == .done {
             items[i].received = max(items[i].received, items[i].total)
             // Bounce the Downloads stack like Safari does.
@@ -106,6 +110,12 @@ final class Downloads: NSObject, WKDownloadDelegate {
         NSWorkspace.shared.open(URL(fileURLWithPath: item.path))
     }
 
+    func removeFinished(_ id: String) {
+        guard let i = items.firstIndex(where: { $0.id == id && $0.state != .running }) else { return }
+        items.remove(at: i)
+        changed(force: true)
+    }
+
     func clearFinished() {
         items.removeAll { $0.state != .running }
         changed(force: true)
@@ -114,7 +124,10 @@ final class Downloads: NSObject, WKDownloadDelegate {
     private func changed(force: Bool) {
         guard force || Date().timeIntervalSince(lastPost) > 0.25 else { return }
         lastPost = Date()
-        if force { try? JSONFile.write(Array(items.prefix(200)), to: paths.downloadsFile) }
+        if force {
+            revision += 1
+            try? JSONFile.write(Array(items.prefix(200)), to: paths.downloadsFile)
+        }
         Browser.shared.post(.anglDownloads)
     }
 }

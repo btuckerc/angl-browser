@@ -72,7 +72,12 @@ ticket. Tags are `vVERSION` and match `VERSION`.
 
 - **No URL bar** by default: **⌘T** floats an address box over the page (a new tab opens
   only when you commit) and, until you type, lists your other tabs, most recent first, so
-  ⌘T Return goes back to the last one. **⌘L** or a click on the sidebar's address pill edits
+  ⌘T Return goes back to the last one. Hover below the last sidebar tab for **+ New Tab**.
+  The **> Commands** button opens command search and hides when you type.
+  Below the divider the empty new-tab field offers **Tabs**, **Bookmarks**, **History**, **Closed** and **Archive**.
+  Click one or type `t `, `b `, `h `, `c ` or `a ` to browse, then keep typing to narrow the list.
+  If you use `c` for a custom search engine, type `:c ` for closed tabs.
+  **⌘L** or a click on the sidebar's address pill edits
   the current URL, **⌘K** opens it with `>` for commands (`>js off`, `>dark force`,
   `>profile work`, `>open safari`, `>container work`, `>space 2`); a bare `>` lists every
   command. Commands whose title starts with what you typed come first; Tab 1… and Space 1…
@@ -80,11 +85,11 @@ ticket. Tags are `vVERSION` and match `VERSION`.
   Return opens here, ⌘Return as a child tab, ⇧Return in a new window. Lists longer than
   eight rows scroll, and ↑ ↓ reach every match; → then puts the row's address in the field
   to edit before Return, as in Chrome. An open tab hides the same page's history and
-  bookmark rows. An empty tab holds the same field in the page, next to the
-  `angl` wordmark, with a blinking accent block for a caret; Esc clears it, then lets go.
-  Appearance › Empty tab › Wordmark only turns that off, and Empty-tab caret › System keeps
+  bookmark rows. An empty tab holds the same field in the page, with a blinking accent
+  block for a caret. Esc clears it, then lets go.
+  Appearance › Address bar › New tab shows › Blank turns that off, and Caret › System keeps
   the field with the system caret (`"window": {"newTab": "mark"}`, `{"caret": "native"}`).
-  Appearance › Address › Bar brings back the always-visible field (`theme.json`:
+  Appearance › Address bar › Style › Toolbar brings back the always-visible field (`theme.json`:
   `"window": {"address": "bar"}`).
 - **Tabs** form a tree: links opened with ⌘-click, middle-click or `window.open` become
   children. ⌘⌥↑/↓ parent/child, ⌃Tab or ⌘⇧[ ] cycle, ⌘1…9, ⌘W closes (on the window's
@@ -92,7 +97,12 @@ ticket. Tags are `vVERSION` and match `VERSION`.
   ⌘⌥W closes with children, ⌘⇧T reopens the last closed tab (`a ` in the palette searches
   archived ones). Drag rows to re-parent; right-click for pin, duplicate, folders,
   Container and Space moves. Pinned tabs sit above the tree as titled rows. A speaker
-  marks tabs making sound (WebAudio included); muted tabs show it struck through.
+  marks tabs making sound (WebAudio included). It stays to the left of the close button
+  when you hover. Click the speaker to mute or unmute without selecting
+  the tab. Option-click it to mute other tabs playing audio in this window.
+- **Jump to Heading** (⇧⌘F) lets you search the first 500 visible headings in the main
+  document. Press Return to scroll there. angl reads the headings only when you ask.
+- **Print** (⌘P) opens the macOS print sheet for the active page, including Save as PDF.
 - **Bookmarks** (⌘D) come up in the palette (`b ` searches only them). Right-click a
   bookmark there or in Favorites to open it in a new tab, window or split, copy the link,
   add or remove it from Favorites, edit its title and address, or delete it.
@@ -107,8 +117,16 @@ ticket. Tags are `vVERSION` and match `VERSION`.
   inactive tabs* (off) moves tabs idle for 24 hours to History › Archive. *Favorites row* (off) shows bookmarked
   favourites as an icon row in every Space. *Split view* (off) shows two tabs of a Space side
   by side: ⌥⌘\\ picks the second tab or exits, ⌥⌘←/→ moves focus (the focused pane has an
-  accent outline), drag the divider.
-- **Site controls** (⇧⌘I or the gear in the address pill): JavaScript (⇧⌘J), blocker, remote fonts,
+  accent outline), drag the divider. You can also right-click a link in the focused page
+  and choose **Open Link in Split View**.
+- **Hide notification counts** in Settings › Appearance › Sidebar hides leading counts such
+  as `(134)` or `(99+)` on open tabs. History and bookmarks keep their original titles.
+- **Settings › Appearance › Sidebar** offers three site icon styles. **Favicons** uses the site's
+  icon when available and falls back to an initial. **Initials** and **Symbols** use local artwork
+  and skip angl's favicon requests. The same choice applies in search and favorites.
+  Turn on **Tab previews** to see the title and site after a short hover. A loaded web page
+  can also show a small thumbnail. angl never loads a sleeping tab for this or saves previews to disk.
+- **Site controls** (⇧⌘I or the sliders in the address pill): JavaScript (⇧⌘J), blocker, remote fonts,
   square corners (⇧⌘U), dark mode (⇧⌘D, off/auto/force), hardening, volume −30…0 dB,
   mute (⇧⌘M, the whole page including WebAudio), zoom.
 - **Night audio** (Settings › Pages & media › Media, off): compresses loud/quiet swings in Media Source
@@ -118,9 +136,11 @@ ticket. Tags are `vVERSION` and match `VERSION`.
   site appends with WebCodecs, plays it compressed in sync with the video at the stream's own sample
   rate and turns the video's own audio down to −120 dB meanwhile (the page still sees its own
   volume; switching the track off starves the player's audio buffer, and a muted video pauses in a
-  hidden tab). No permissions; everything stays in the page. Switching it off takes effect at once;
-  switching it on takes effect in an open page from its next video (a page that already had it
-  resumes at once).
+  hidden tab). It keeps time on the audio clock, so a hidden tab or Picture in Picture follows the
+  video as closely as a visible one, and Web Inspector's console notes each time it gives the video
+  its own audio back, and why. No permissions; everything stays in the page. Switching it off takes
+  effect at once; switching it on takes effect in an open page from its next video (a page that
+  already had it resumes at once).
 - **Video full screen** (Settings › Pages & media › Media): a page's full-screen button (YouTube,
   Twitch, any HTML5 player) fills the screen at once, in the current Space, with no macOS
   full-screen animation: the window goes borderless over the whole screen (below the notch), the
@@ -212,15 +232,16 @@ ticket. Tags are `vVERSION` and match `VERSION`.
   sidebar peek sliding and page transitions.
 - **Window outline** (Appearance): none (default) leaves the edge to macOS, seam colours
   the sidebar divider, content insets the page in a rounded frame. Colour: accent, border,
-  active container or custom; width and active/inactive opacity are adjustable. The accent
-  swatches are angl, white, blue, yellow, pink, or any custom colour. Hairlines and borders
-  are tinted from the accent unless `theme.json` pins `"color": {"border": "#rrggbb"}`.
-- **Light appearance**: `theme.json` `"appearance": "light"` draws the chrome, palette and
-  angl:// pages in a light set whose text also reads at 4.5:1; `"system"` follows macOS. An
-  accent too pale for a light background (white) is darkened until links read at 4.5:1.
-  `"colorLight"` overrides light colours the way `"color"` does dark; of `"color"`, only the
-  accent and Space colours carry over to light. Theme edits restyle open angl:// pages
-  without a reload.
+  active container or custom; width and active/inactive opacity are adjustable. Hairlines follow the theme’s
+  foreground and background. Set `"color": {"border": "#rrggbb"}` to choose a specific colour.
+- **Settings › Appearance** lets you choose Dark, Light or System, which follows macOS.
+  Pick white, blue, cyan, yellow, pink or a custom accent. In light mode angl darkens pale
+  accents until links reach 4.5:1 contrast. In `theme.json`, `colorLight` overrides light
+  colours and `color` sets dark colours. Only the accent and Space colours carry over to
+  light. Open angl:// pages restyle without reloading.
+- **Liquid Glass** in Appearance uses native macOS material for the sidebar, address fields
+  and floating panels on macOS 26 and later. Turn it off for solid surfaces. Reduce
+  Transparency and Increase Contrast also select solid surfaces.
 - **Snapshots** (⇧⌘S, automatic every 10 min) save every window, Space and tab;
   `angl://snapshots` restores them. ⇧⌘O hands the page to another installed browser.
 - Pages: `angl://settings`, `spaces` (Spaces and Containers), `sites`, `history` (⌘Y), `downloads` (⌘⌥L),
@@ -228,6 +249,8 @@ ticket. Tags are `vVERSION` and match `VERSION`.
 - **Settings** (⌘,) is one searchable page: ⌘F or / searches every label, description and value,
   *Modified* shows only what differs from the defaults, and each row's ⋯ resets it and shows its
   default. Web Inspector attaches only to tabs you open it on (⌥⌘I) unless *Inspectable tabs* is on.
+- **Downloads** (⌥⌘L) filters by filename, source URL and status. Copy the original link or
+  remove a finished entry with × to keep the file on disk.
 - **History** (⌘Y) lists visits newest first, grouped by day, with Archive and Closed tabs
   beside it. ↓ from the search box walks the rows, ⌫ forgets the focused one, ⎋ returns
   to search. The palette's `h ` filter ranks the same history by frecency instead.

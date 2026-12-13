@@ -19,7 +19,19 @@
   // Watches for the element leaving the document's own tree (removed, or moved into a shadow
   // tree the observer can't see), only while something is full screen.
   const inDocument = (el) => el.isConnected && el.getRootNode() === document;
-  const watcher = new MutationObserver(() => { if (current && !inDocument(current)) leave(true); });
+  // Only the removal of the player or one of its ancestors matters. Ignore
+  // captions, chat and other changes inside the player or unrelated subtrees.
+  const watchParents = () => {
+    watcher.disconnect();
+    for (let node = current.parentNode; node; node = node.parentNode) {
+      watcher.observe(node, { childList: true });
+    }
+  };
+  const watcher = new MutationObserver(records => {
+    if (!current) return;
+    if (!inDocument(current)) leave(true);
+    else if (records.some(record => record.removedNodes.length)) watchParents(); // reparented
+  });
 
   // The UA :fullscreen sheet, as author rules; :where keeps the page's own rules ahead of ours.
   const css = `
@@ -112,7 +124,7 @@ video[${ATTR}], img[${ATTR}], canvas[${ATTR}] { object-fit: contain !important; 
       throw el.isConnected ? new TypeError('Full screen request failed') : disconnected();
     }
     current = el;
-    watcher.observe(document, { childList: true, subtree: true });
+    watchParents();
     if (previous) fire(previous);
     fire(el);
   };

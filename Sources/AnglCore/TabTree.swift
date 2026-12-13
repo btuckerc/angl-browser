@@ -37,7 +37,34 @@ public final class TabNode: Identifiable {
     }
 
     /// Self and every descendant, depth-first.
-    public var subtree: [TabNode] { [self] + children.flatMap(\.subtree) }
+    public var subtree: [TabNode] {
+        var result: [TabNode] = []
+        collect(into: &result)
+        return result
+    }
+
+    fileprivate func collect(into result: inout [TabNode], tabsOnly: Bool = false, visibleOnly: Bool = false) {
+        if !tabsOnly || !isFolder { result.append(self) }
+        if visibleOnly && collapsed { return }
+        for child in children { child.collect(into: &result, tabsOnly: tabsOnly, visibleOnly: visibleOnly) }
+    }
+
+    public func descendantCount(tabsOnly: Bool) -> Int {
+        var count = 0
+        for child in children {
+            if !tabsOnly || !child.isFolder { count += 1 }
+            count += child.descendantCount(tabsOnly: tabsOnly)
+        }
+        return count
+    }
+
+    fileprivate func find(_ id: UUID) -> TabNode? {
+        if self.id == id { return self }
+        for child in children {
+            if let match = child.find(id) { return match }
+        }
+        return nil
+    }
 
     public func isAncestor(of node: TabNode) -> Bool {
         var p = node.parent
@@ -65,16 +92,21 @@ public final class TabTree {
     public var isEmpty: Bool { root.children.isEmpty && pinned.isEmpty }
 
     /// Every tab (not folder), pinned first, then tree order.
-    public var allTabs: [TabNode] { pinned + root.children.flatMap(\.subtree).filter { !$0.isFolder } }
+    public var allTabs: [TabNode] {
+        var result = pinned
+        root.collect(into: &result, tabsOnly: true)
+        return result
+    }
 
-    public func node(_ id: UUID) -> TabNode? { pinned.first { $0.id == id } ?? root.subtree.first { $0.id == id } }
+    public func node(_ id: UUID) -> TabNode? { pinned.first { $0.id == id } ?? root.find(id) }
 
     public func isPinned(_ node: TabNode) -> Bool { pinned.contains { $0 === node } }
 
     /// Visible rows in tree order (collapsed subtrees hidden).
     public var visibleNodes: [TabNode] {
-        func walk(_ n: TabNode) -> [TabNode] { [n] + (n.collapsed ? [] : n.children.flatMap(walk)) }
-        return root.children.flatMap(walk)
+        var result: [TabNode] = []
+        for child in root.children { child.collect(into: &result, visibleOnly: true) }
+        return result
     }
 
     /// Insert `node` under `parent` (nil = top level) at `index` (nil = end).
@@ -175,11 +207,10 @@ public final class TabTree {
     private func promoteChildren(of node: TabNode) {
         guard let p = node.parent, let i = p.children.firstIndex(where: { $0 === node }) else { return }
         let kids = node.children
-        for (k, c) in kids.enumerated() {
-            c.detach()
-            p.children.insert(c, at: i + 1 + k)
-            c.parent = p
-        }
+        guard !kids.isEmpty else { return }
+        node.children = []
+        for child in kids { child.parent = p }
+        p.children.insert(contentsOf: kids, at: i + 1)
     }
 
     private func unlink(_ node: TabNode) {
@@ -207,12 +238,14 @@ public struct SavedNode: Codable, Equatable, Sendable {
         children = n.children.isEmpty ? nil : n.children.map(SavedNode.init)
     }
 
-    public func makeNode(into tree: TabTree, under parent: TabNode?) {
+    @discardableResult
+    public func makeNode(into tree: TabTree, under parent: TabNode?, at index: Int? = nil) -> TabNode {
         let n = TabNode(id: id, kind: kind, title: title, url: url.flatMap(URL.init(string:)),
                         containerID: containerID, collapsed: collapsed ?? false, interactionState: state,
                         lastActive: lastActive ?? Date())
-        tree.insert(n, under: parent)
+        tree.insert(n, under: parent, at: index)
         for c in children ?? [] { c.makeNode(into: tree, under: n) }
+        return n
     }
 }
 

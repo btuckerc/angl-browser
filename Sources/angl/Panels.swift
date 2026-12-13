@@ -9,7 +9,7 @@ import WebKit
 /// hint sits underneath.
 final class BlankView: FlatView {
     private unowned let owner: BrowserWindowController
-    private let hint = NSTextField(labelWithString: "⌘L go · ⌘K commands · ⌘, settings")
+    private let hint = NSTextField(labelWithString: "⌘L Address bar     ⌘, Settings")
     private let dock: PaletteView
 
     init(owner: BrowserWindowController) {
@@ -44,7 +44,7 @@ final class BlankView: FlatView {
 
     func applyStyle(_ s: Style) {
         fill = s.base
-        hint.font = s.monoSmall
+        hint.font = s.uiSmall
         hint.textColor = s.muted
         dock.isHidden = !docked
         if !docked, dock.editing { window?.makeFirstResponder(nil) }
@@ -54,7 +54,7 @@ final class BlankView: FlatView {
 
     override func layout() {
         super.layout()
-        hint.isHidden = !docked || UserDefaults.standard.bool(forKey: "angl.hintSeen")
+        hint.isHidden = !docked || !dock.field.stringValue.isEmpty || UserDefaults.standard.bool(forKey: "angl.hintSeen")
         guard docked else { return }
         let hh = ceil(hint.intrinsicContentSize.height)
         // The field sits lifted above the middle (dead centre reads low) and stays put while
@@ -65,7 +65,7 @@ final class BlankView: FlatView {
         let top = max(8, min(bounds.midY - 60 - band / 2, bounds.height - longest - 8)).rounded()
         let x = ((bounds.width - width) / 2).rounded()
         dock.frame = NSRect(x: x, y: top, width: width, height: dock.height)
-        hint.frame = NSRect(x: 0, y: top + band + 2 + 8, width: bounds.width, height: hh)
+        hint.frame = NSRect(x: 0, y: dock.frame.maxY + 8, width: bounds.width, height: hh)
     }
 
     override func mouseDown(with event: NSEvent) {
