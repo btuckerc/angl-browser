@@ -393,6 +393,8 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         // Hand the keyboard over unless something else (sidebar, find bar) holds it; a hidden docked field doesn't count.
         let free = window?.firstResponder === window || window?.firstResponder == nil || (blank.isHidden && blank.holdsKeyboard)
         if free { if let wv = active?.webView { window?.makeFirstResponder(wv) } else { blank.takeKeyboard() } }
+        // An already loaded tab won't emit a new navigation event on activation.
+        if !paletteMode { navBar.update() }
         updateWindowTitle()
     }
 
@@ -489,9 +491,17 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
     func restore(_ record: RecoveryRecord) -> Bool {
         let ws = browser.workspaces.workspace(record.workspaceID)?.id ?? workspaceID
         let tr = treeFor(ws)
-        guard tr.node(record.saved.id) == nil else { return false }
+        // A snapshot in another window may have closed a copy of a tab we still have
+        // in any Space. The live tab cache is shared across all trees in this window.
+        var used = Set(tabs.keys)
+        for tree in trees.values {
+            used.formUnion(tree.pinned.lazy.map(\.id))
+            used.formUnion(tree.root.subtree.lazy.map(\.id))
+        }
+        var saved = record.saved
+        saved.resolveIDCollisions(used: &used)
         let parent = record.parentID.flatMap { tr.node($0) }.flatMap { tr.isPinned($0) ? nil : $0 }
-        let restored = record.saved.makeNode(into: tr, under: parent, at: record.index)
+        let restored = saved.makeNode(into: tr, under: parent, at: record.index)
         activate(tab(restored))
         sidebar.reload()
         browser.markSessionDirty()

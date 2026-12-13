@@ -238,6 +238,14 @@ public struct SavedNode: Codable, Equatable, Sendable {
         children = n.children.isEmpty ? nil : n.children.map(SavedNode.init)
     }
 
+    /// Preserve free IDs so later child recoveries can still find their original parent.
+    public mutating func resolveIDCollisions(used: inout Set<UUID>) {
+        while !used.insert(id).inserted { id = UUID() }
+        for i in children?.indices ?? 0..<0 {
+            children?[i].resolveIDCollisions(used: &used)
+        }
+    }
+
     @discardableResult
     public func makeNode(into tree: TabTree, under parent: TabNode?, at index: Int? = nil) -> TabNode {
         let n = TabNode(id: id, kind: kind, title: title, url: url.flatMap(URL.init(string:)),

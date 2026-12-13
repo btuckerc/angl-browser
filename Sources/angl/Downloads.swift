@@ -71,7 +71,7 @@ final class Downloads: NSObject, WKDownloadDelegate {
     }
 
     private func progress(id: String, received: Int64, total: Int64) {
-        guard let i = items.firstIndex(where: { $0.id == id }) else { return }
+        guard let i = items.firstIndex(where: { $0.id == id }), items[i].state == .running else { return }
         items[i].received = received
         if total > 0 { items[i].total = total }
         changed(force: false)
@@ -97,7 +97,13 @@ final class Downloads: NSObject, WKDownloadDelegate {
     }
 
     func cancel(_ id: String) {
-        live.values.first { $0.id == id }?.download.cancel { _ in }
+        guard let download = live.values.first(where: { $0.id == id })?.download else { return }
+        // Explicit cancellation can complete without a failure delegate callback.
+        // finish removes the live entry once, even if another terminal callback wins.
+        download.cancel { [weak self, weak download] _ in
+            guard let download else { return }
+            self?.finish(download, .cancelled)
+        }
     }
 
     func reveal(_ id: String) {

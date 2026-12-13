@@ -4,6 +4,23 @@ import XCTest
 final class TabTreeTests: XCTestCase {
     private func tab(_ title: String) -> TabNode { TabNode.tab(URL(string: "https://\(title).test")!, title: title) }
 
+    func testRecoveryAvoidsWindowWideIDCollisions() {
+        let original = TabTree(), destination = TabTree()
+        let a = tab("a"), b = tab("b"), c = tab("c")
+        original.insert(a)
+        original.insert(b, under: a)
+        original.insert(c, under: a)
+        var saved = SavedNode(a)
+        var used: Set<UUID> = [a.id, b.id]
+        saved.resolveIDCollisions(used: &used)
+        let restored = saved.makeNode(into: destination, under: nil)
+        XCTAssertNotEqual(restored.id, a.id)
+        XCTAssertNotEqual(restored.children[0].id, b.id)
+        XCTAssertEqual(restored.children[1].id, c.id)
+        XCTAssertEqual(restored.subtree.map(\.url), a.subtree.map(\.url))
+        XCTAssertEqual(used.count, 5)
+    }
+
     /// The sidebar skips rebuilding rows when the revision is unchanged, so every structural edit,
     /// in any tree, must move it.
     func testEveryStructuralChangeBumpsRevision() {
