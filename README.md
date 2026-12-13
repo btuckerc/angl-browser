@@ -17,8 +17,8 @@
 
 <p align="center">
   <picture>
-    <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/split-view.webp">
-    <img src="docs/images/walkthrough.gif" width="1100" alt="In angl, ⌘T finds the Train times tab. Split View puts its timetable beside a Mount Fuji guide, then returns to the guide.">
+    <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/sidebar.webp">
+    <img src="docs/images/walkthrough.gif" width="1100" alt="Hide the sidebar with ⌘S, hover at the left edge to switch tabs, then press ⇧⌘U to square the corners of a print gallery.">
   </picture>
 </p>
 
@@ -28,10 +28,10 @@ On **macOS 15 or later**, [download the ZIP](https://github.com/btuckerc/angl-br
 
 ## Try it
 
-- **⌘-click a link** to open it beneath the current tab in the sidebar. Collapse the branch when you’re done.
-- **⌘T** searches tabs, bookmarks and history. Type `t`, a space and part of a title to find an open tab.
+- **⌘S** hides the sidebar. Move the pointer to the left edge to peek at your tabs, or press **⌘S** again to keep them visible.
+- **⇧⌘U** switches between square corners and the website’s own styling. angl remembers your choice for that site.
+- **⌘-click** opens a link beneath its parent tab. Use **⌘T** to search tabs, bookmarks and history.
 - **⌘K** opens commands. Try `dark force` to turn on dark mode for the current site.
-- `⌥⌘\` puts two tabs side by side. Enable **Split View** in **Settings → Tabs & Spaces** first.
 
 The [user guide](docs/guide.md) covers Spaces, separate logins, passwords, site controls, keyboard shortcuts and [known limitations](docs/guide.md#limits).
 
