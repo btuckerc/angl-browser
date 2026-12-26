@@ -1,0 +1,7 @@
+namespace pack
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let input = std.sys.Stdio.read_all_bytes(16777216)?
+    let packed = std.compress.deflate.deflate_level(input.view_of(), 9)
+    std.sys.Stdio.write_out(packed.view_of())?
+    0
+}

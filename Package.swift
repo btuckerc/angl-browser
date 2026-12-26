@@ -14,8 +14,10 @@ let package = Package(
         .package(url: "https://github.com/ameshkov/swift-psl", from: "1.1.184"),
     ],
     targets: [
+        .systemLibrary(name: "CZlib"),
         // Pure model/logic: no AppKit, no WebKit. Unit-tested.
         .target(name: "AnglCore", dependencies: [
+            "CZlib",
             .product(name: "ContentBlockerConverter", package: "SafariConverterLib"),
             .product(name: "PublicSuffixList", package: "swift-psl"),
         ], linkerSettings: [.linkedLibrary("sqlite3")]),

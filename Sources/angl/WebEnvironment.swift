@@ -677,19 +677,14 @@ final class ContentBlocker {
 final class InjectedScripts {
     static let world = WKContentWorld.world(name: "angl")
     private let paths: Paths
-    private var cache: [String: String] = [:]
+    private var sources = InjectionSources()
     private(set) var globalCSS = ""
     private(set) var hostCSS: [(pattern: String, css: String)] = []
 
     init(paths: Paths) { self.paths = paths }
 
     func source(_ name: String) -> String {
-        if let s = cache[name] { return s }
-        let url = Bundle.main.resourceURL?.appendingPathComponent("web/inject/\(name)")
-            ?? URL(fileURLWithPath: "Resources/web/inject/\(name)")
-        let s = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
-        cache[name] = s
-        return s
+        sources.source(name)
     }
 
     /// Reads ~/.config/angl/css: _global.css for every site, <host>.css (or *.suffix.css) per site.

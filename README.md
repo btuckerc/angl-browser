@@ -48,4 +48,18 @@ open build/angl.app
 
 This signs the app locally in `build/` and leaves your installed copy untouched. Run `swift test` after building.
 
+### Updating injected scripts
+
+Edit the vendored inputs in `Resources/web/inject` and retain their licenses and notices.
+The checkout uses plain JavaScript. For changes to `adguard-scriptlets.js` or
+`darkreader.js`, run `scripts/injection-packs.py --refresh` on nous with Blood 0.0.23
+at `~/.local/opt/blood-0.0.23/blood`. Commit the updated inputs and the corresponding
+outputs under `packaging/inject`. Refresh uses a temporary compiler database.
+
+Ordinary builds use Python 3 and the checked-in packs. Before signing, the bundle
+script rejects missing, duplicate, corrupt or stale copies. To recheck a staged app,
+run `scripts/injection-packs.py --check build/angl.app/Contents/Resources`.
+Each pack contains a little-endian UInt32 byte count and one zlib stream with
+Blood level-9 DEFLATE. Both packed and decoded sizes are limited to 1 MiB per file.
+
 [GPL-3.0](LICENSE) · [Build details and credits](docs/guide.md#build-and-release)

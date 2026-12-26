@@ -33,10 +33,14 @@ rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$bin/angl" "$app/Contents/MacOS/angl"
 sed -e "s/@VERSION@/$version/" -e "s/@BUILD@/$build_number/" packaging/Info.plist >"$app/Contents/Info.plist"
-rsync -a --exclude .stamp --exclude .DS_Store Resources/ "$app/Contents/Resources/"
+rsync -a --exclude .stamp --exclude .DS_Store \
+  --exclude /web/inject/adguard-scriptlets.js --exclude /web/inject/darkreader.js \
+  Resources/ "$app/Contents/Resources/"
 # SwiftPM resource bundles of dependencies (swift-psl's public suffix list, used by the blocker).
 for b in "$bin"/*.bundle; do if [ -e "$b" ]; then rsync -a "$b" "$app/Contents/Resources/"; fi; done
 scripts/icon.sh "$app/Contents/Resources"
+cp packaging/inject/*.js.blood "$app/Contents/Resources/web/inject/"
+python3 scripts/injection-packs.py --check "$app/Contents/Resources"
 
 scripts/sign.sh "$identity" "$app"
 codesign --verify --strict "$app"
