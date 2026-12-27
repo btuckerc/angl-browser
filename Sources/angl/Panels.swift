@@ -170,6 +170,7 @@ final class PermissionBar: FlatView {
     private var pending: CheckedContinuation<Int, Never>?
     private var queue: [(String, [String], ObjectIdentifier, CheckedContinuation<Int, Never>)] = []
     private var asker: ObjectIdentifier?
+    private var askedAt = Date.distantPast
     private weak var owner: BrowserWindowController?
 
     init() {
@@ -233,10 +234,15 @@ final class PermissionBar: FlatView {
             b.tint = i == titles.count - 1 ? s.secondary : s.accent
             b.hoverFill = s.selected
             b.cornerRadius = s.smallRadius
-            b.action = { [weak self] in self?.answer(i) }
+            b.action = { [weak self] in
+                // The bar appeared under a click meant for something else.
+                guard let self, Date().timeIntervalSince(askedAt) > 0.5 else { return }
+                answer(i)
+            }
             addSubview(b)
             return b
         }
+        askedAt = Date()
         isHidden = false
         needsLayout = true
         owner?.layoutStrips()
@@ -290,8 +296,8 @@ final class FindBar: FlatView, NSTextFieldDelegate {
         field.usesSingleLineMode = true
         fieldBox.addSubview(field)
         for v: NSView in [fieldBox, result, prev, next, caseButton, close] { addSubview(v) }
-        prev.toolTip = "Previous match (⇧⌘G)"
-        next.toolTip = "Next match (⌘G)"
+        prev.toolTip = Commands.tip("Previous match", "find.prev")
+        next.toolTip = Commands.tip("Next match", "find.next")
         close.toolTip = "Close find (Esc)"
         prev.action = { [weak self] in self?.find(backwards: true) }
         next.action = { [weak self] in self?.find(backwards: false) }
@@ -527,7 +533,7 @@ final class SitePanel: NSPanel, NSWindowDelegate {
         addToggle("Blocker", on: p.blocker, overridden: o?.blocker != nil, detail: "\(b.web.blocker.ruleCount) rules") { o, p in
             o.blocker = !p.blocker
         }
-        addToggle("Block remote fonts", on: p.blockRemoteFonts, overridden: o?.blockRemoteFonts != nil) { o, p in
+        addToggle("Block web fonts", on: p.blockRemoteFonts, overridden: o?.blockRemoteFonts != nil) { o, p in
             o.blockRemoteFonts = !p.blockRemoteFonts
         }
         addToggle("Square website corners", on: p.square, overridden: o?.square != nil) { o, p in o.square = !p.square }
@@ -563,6 +569,12 @@ final class SitePanel: NSPanel, NSWindowDelegate {
                 self?.change(reload: false) { o, _ in o.apps = nil }
             }
         }
+        if !p.hidden.isEmpty, let url = siteTab.url {
+            addButtonRow("hidden elements: \(p.hidden.count)", button: "show") { [weak self] in
+                Browser.shared.showHidden(on: url)
+                self?.rebuild()
+            }
+        }
         if p.camera != nil || p.microphone != nil {
             func word(_ v: Bool?) -> String { v.map { $0 ? "allow" : "block" } ?? "ask" }
             addButtonRow("camera \(word(p.camera)) · mic \(word(p.microphone))", button: "reset") { [weak self] in
@@ -572,10 +584,13 @@ final class SitePanel: NSPanel, NSWindowDelegate {
         addSeparator()
         addButtonRow("", button: "Clear site data", color: s.dangerStrong) { [weak self] in
             guard let self else { return }
-            Task { @MainActor in
-                await Browser.shared.web.clearSiteData(host: host, in: self.siteTab.container)
-                self.owner.toast("cleared \(host) data in \(self.siteTab.container.name)", color: { $0.danger })
-                self.siteTab.reload(fromOrigin: true)
+            // Clearing can outlast the window, which the tab and this panel don't keep alive.
+            let container = siteTab.container
+            Task { @MainActor [weak tab = siteTab, weak owner = owner] in
+                await Browser.shared.web.clearSiteData(host: host, in: container)
+                guard let owner else { return }
+                owner.toast("cleared \(host) data in \(container.name)", color: { $0.danger })
+                if let tab, tab.isLoaded { tab.reload(fromOrigin: true) }
             }
             self.close()
         }

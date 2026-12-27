@@ -45,6 +45,13 @@
       });
     } catch (_) {}
   }, true);
+  // Writing in a longer field keeps the tab from being unloaded or archived with the text in it.
+  document.addEventListener("input", function edited(e) {
+    const field = e.composedPath()[0];
+    if (!e.isTrusted || !(field instanceof HTMLTextAreaElement || field?.isContentEditable)) return;
+    document.removeEventListener("input", edited, true);
+    post("edited");
+  }, true);
   // Playing media keeps a tab from being unloaded or archived. Each frame reports under its own id;
   // the app keeps one record per reporting frame and drops it when the frame goes away.
   const frame = Math.random().toString(36).slice(2);

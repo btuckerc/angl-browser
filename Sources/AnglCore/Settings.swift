@@ -94,6 +94,10 @@ public struct Settings: Codable, Equatable, Sendable {
         /// Where a link clicked in another app opens.
         public enum ExternalLinks: String, Codable, Sendable, CaseIterable { case tab, window }
         public var externalLinks: ExternalLinks = .tab
+        /// Something playing in a tab out of view shows at the foot of the sidebar.
+        public var miniPlayer = true
+        /// A click on a link to another site in a pinned tab opens it in a peek.
+        public var peekFromPins = false
         /// ⌘W on the window's last tab (every Space empty) closes the window instead of leaving an empty tab.
         public var closeWindowWithLastTab = true
     }

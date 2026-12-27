@@ -33,7 +33,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         let browser = Browser(profile: profile)
         Browser.shared = browser
-        Commands.loadOverrides(paths)
+        let keysProblem = Commands.loadOverrides(paths)
         NSApp.mainMenu = Commands.buildMainMenu()
         browser.start()
         let restored = browser.restoreSession()
@@ -43,6 +43,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         } else if !restored {
             browser.newWindow()
         }
+        browser.reportProblems(adding: keysProblem)
         prewarmSpellChecker()
     }
 
@@ -75,7 +76,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         // bringForward's own reopen event: the window it is bringing back may still be deminiaturizing.
         if !flag, Date() < AppDelegate.selfOpenUntil { return false }
-        if !flag, let b = Browser.shared { if b.windows.isEmpty { b.newWindow() } else { b.windows.last?.showWindow(nil) } }
+        if !flag, let b = Browser.shared { if b.windows.isEmpty { b.reopenLastWindow() } else { b.windows.last?.showWindow(nil) } }
         return true
     }
 
@@ -117,7 +118,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let alert = NSAlert()
             alert.messageText = downloads.count == 1 ? "Quit and stop downloading \(downloads[0].filename)?"
                 : "Quit and stop \(downloads.count) downloads?"
-            alert.informativeText = "Unfinished downloads start over next time."
+            alert.informativeText = "What has arrived so far stays in the downloads folder, incomplete."
             alert.addButton(withTitle: "Quit")
             alert.addButton(withTitle: "Cancel")
             guard alert.runModal() == .alertFirstButtonReturn else { return .terminateCancel }

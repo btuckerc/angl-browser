@@ -36,9 +36,12 @@ public struct RecoveryRecord: Codable, Sendable, Equatable, Identifiable {
     public var index: Int
     public var reason: RecoveryReason
     public var createdAt: Date
+    /// It was pinned, at `index` among the pins.
+    public var pinned: Bool?
 
     public init(id: UUID = UUID(), saved: SavedNode, workspaceID: UUID, parentID: UUID?,
-                index: Int, reason: RecoveryReason, createdAt: Date = Date()) {
+                index: Int, reason: RecoveryReason, createdAt: Date = Date(), pinned: Bool? = nil) {
+        self.pinned = pinned
         self.id = id
         self.saved = saved
         self.workspaceID = workspaceID
@@ -119,6 +122,18 @@ public final class HistoryStore: @unchecked Sendable {
                 values: [url.absoluteString, title ?? "", Date().timeIntervalSince1970, typed ? 1 : 0])
     }
 
+    /// Visits from another browser, with their own dates and counts. Importing again adds nothing twice.
+    public func importVisits(_ visits: [(url: String, title: String, visits: Int, lastVisit: Date)]) {
+        queue.sync {
+            guard let db, sqlite3_exec(db, "BEGIN IMMEDIATE", nil, nil, nil) == SQLITE_OK else { return }
+            for v in visits where v.url.hasPrefix("http://") || v.url.hasPrefix("https://") {
+                run("INSERT INTO visits VALUES (?, ?, ?, ?, 0) ON CONFLICT(url) DO UPDATE SET last_visit=MAX(last_visit,excluded.last_visit), visit_count=MAX(visit_count,excluded.visit_count), title=CASE WHEN title='' THEN excluded.title ELSE title END",
+                    [v.url, v.title, v.lastVisit.timeIntervalSince1970, max(1, v.visits)])
+            }
+            sqlite3_exec(db, "COMMIT", nil, nil, nil)
+        }
+    }
+
     /// Updates a visit's title.
     public func updateTitle(url: URL, title: String?) {
         enqueue("UPDATE visits SET title=? WHERE url=?", values: [title ?? "", url.absoluteString])
@@ -174,6 +189,8 @@ public final class HistoryStore: @unchecked Sendable {
     public func suggest(_ prefix: String, limit: Int) -> [HistoryItem] {
         let limit = max(0, limit)
         guard limit > 0 else { return [] }
+        // Several words: pages with all of them, in any order.
+        if prefix.split(whereSeparator: \.isWhitespace).count > 1 { return query(prefix, limit: limit, offset: 0) }
         let needle = prefix.lowercased()
         func matches(_ url: String) -> Bool {
             var value = url.lowercased()
@@ -313,6 +330,11 @@ public final class HistoryStore: @unchecked Sendable {
             let data = Data(bytes: bytes, count: Int(sqlite3_column_bytes(statement, 0)))
             return try? JSONDecoder().decode(RecoveryRecord.self, from: data)
         }
+    }
+
+    /// Closed tabs go with the history they were part of; archived tabs were put away on purpose and stay.
+    public func clearClosed(since: Date?) {
+        execute("DELETE FROM recovery WHERE reason='closed' AND created_at>=?", values: [since?.timeIntervalSince1970 ?? 0.0])
     }
 
     public func latestClosedRecovery() -> RecoveryRecord? { recovery(reason: .closed, limit: 1).first.flatMap { recovery(id: $0.id) } }

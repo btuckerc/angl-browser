@@ -49,6 +49,8 @@ final class Browser {
     private var housekeeping: Timer?
     private var pendingSave: Timer?
     private var lastSnapshotSession: SessionState?
+    /// What was open at the last quit, until it is restored.
+    private var lastSession: SessionState?
 
     init(profile: String) {
         let paths = Paths(profile: profile)
@@ -61,27 +63,45 @@ final class Browser {
                 return fallback
             }
         }
+        /// State angl writes itself: one that can't be read is kept under another name before anything is saved over it.
+        func state<T>(_ file: URL, _ fallback: @autoclosure () -> T, _ body: () throws -> T) -> T {
+            do { return try body() } catch {
+                let kept = JSONFile.setAside(file).map { "kept as \($0)" } ?? "couldn't be moved aside"
+                problems.append("\(file.lastPathComponent) can't be read (\(kept)): \(error.localizedDescription)")
+                return fallback()
+            }
+        }
+        let snapshots = SnapshotStore(dir: paths.snapshotsDir)
+        self.snapshots = snapshots
+        func newest() -> Snapshot? { snapshots.list().first.flatMap { try? snapshots.load(id: $0.id) } }
         settings = load("settings.json", Settings()) { try Settings.load(from: paths.settingsFile) }
         theme = load("theme.json", Theme()) { try Theme.load(from: paths.themeFile) }
         Commands.noteRadius(theme.radius)
         style = Browser.style(for: theme)
-        let loadedWS = load("workspaces.json", nil as WorkspaceConfig?) {
+        let loadedWS = state(paths.workspacesFile, newest()?.workspaces) {
             try JSONFile.read(WorkspaceConfig.self, from: paths.workspacesFile)
         }
         var ws = loadedWS ?? WorkspaceConfig.initial()
         let beforeRepair = ws
         ws.repair(theme: theme)
         workspaces = ws
-        sites = load("sites.json", SiteStore()) { try SiteStore.load(from: paths.sitesFile) }
-        bookmarks = load("bookmarks.json", BookmarkStore(root: [])) { try BookmarkStore.load(from: paths.bookmarksFile) }
+        sites = state(paths.sitesFile, SiteStore()) { try SiteStore.load(from: paths.sitesFile) }
+        bookmarks = state(paths.bookmarksFile, BookmarkStore(root: [])) { try BookmarkStore.load(from: paths.bookmarksFile) }
         history = load("history", nil) { try HistoryStore(url: paths.historyDB) }
-        snapshots = SnapshotStore(dir: paths.snapshotsDir)
+        let session = state(paths.sessionFile, newest()?.session) { try JSONFile.read(SessionState.self, from: paths.sessionFile) }
+        lastSession = session
         web = WebEnvironment(paths: paths)
         downloads = Downloads(paths: paths)
         self.problems = problems
         if loadedWS == nil || ws != beforeRepair {
             try? JSONFile.write(workspaces, to: paths.workspacesFile)
         }
+    }
+
+    /// Shown once a window is there to show it.
+    func reportProblems(adding problem: String?) {
+        if let problem { problems.append(problem) }
+        if !problems.isEmpty { frontWindow?.toast(problems.joined(separator: " · "), color: { $0.warn }) }
     }
 
     func start() {
@@ -123,7 +143,7 @@ final class Browser {
     @discardableResult
     func newWindow(saved: SavedWindow? = nil, open url: URL? = nil) -> BrowserWindowController {
         let front = frontWindow?.window
-        let w = BrowserWindowController(browser: self, saved: saved)
+        let w = BrowserWindowController(browser: self, saved: saved, space: frontWindow?.workspaceID)
         // A new window opens at the size of the one it came from, a step down and right.
         if saved == nil, let front, !front.styleMask.contains(.fullScreen), !front.isMiniaturized, let window = w.window {
             window.setFrame(front.frame, display: false)
@@ -186,12 +206,21 @@ final class Browser {
     // MARK: Closed windows
 
     /// Windows closed with pages in them, newest last; ⌘⇧T takes them back in order with closed tabs.
-    private struct ClosedWindow: Codable { var date: Date; var window: SavedWindow }
+    private struct ClosedWindow: Codable {
+        var date: Date
+        var window: SavedWindow
+        /// Each Space's container and the containers cleared on quit, as they were: both can change before the next save.
+        var spaces: [UUID: UUID]?
+        var cleared: Set<UUID>?
+    }
     private lazy var closedWindows: [ClosedWindow] = (try? JSONFile.read([ClosedWindow].self, from: paths.closedWindowsFile)) ?? []
 
     func windowClosed(_ saved: SavedWindow) {
         guard saved.trees.contains(where: \.hasPages) else { return }
-        closedWindows = closedWindows.suffix(9) + [ClosedWindow(date: Date(), window: saved)]
+        closedWindows = closedWindows.suffix(9) + [ClosedWindow(
+            date: Date(), window: saved,
+            spaces: Dictionary(workspaces.workspaces.map { ($0.id, $0.containerID) }) { a, _ in a },
+            cleared: Set(workspaces.containers.filter(\.clearOnQuit).map(\.id)))]
         saveClosedWindows()
     }
 
@@ -200,20 +229,56 @@ final class Browser {
         let cleared = Set(workspaces.containers.filter(\.clearOnQuit).map(\.id))
         let onDisk = closedWindows.compactMap { closed -> ClosedWindow? in
             var closed = closed
+            let was = closed
             closed.window.trees = closed.window.trees.map { tree in
-                tree.removing(containers: cleared, spaceContainer: workspaces.workspace(tree.workspaceID)?.containerID)
+                tree.removing(containers: cleared.union(was.cleared ?? []),
+                              spaceContainer: was.spaces?[tree.workspaceID] ?? workspaces.workspace(tree.workspaceID)?.containerID)
             }
             return closed.window.trees.contains(where: \.hasPages) ? closed : nil
         }
         try? JSONFile.write(onDisk, to: paths.closedWindowsFile)
     }
 
-    func forgetClosedWindows() {
-        closedWindows = []
+    /// nil: all of them.
+    func forgetClosedWindows(since: Date? = nil) {
+        closedWindows.removeAll { $0.date >= since ?? .distantPast }
         saveClosedWindows()
     }
 
+    /// The Dock icon with no window open: the one just closed, if that was in this run, else a new one.
+    func reopenLastWindow() {
+        guard let last = closedWindows.last, last.date > launched, last.window.little != true else { newWindow(); return }
+        closedWindows.removeLast()
+        saveClosedWindows()
+        newWindow(saved: last.window)
+    }
+    private let launched = Date()
+
     var canReopen: Bool { !closedWindows.isEmpty || history?.recovery(reason: .closed, limit: 1).isEmpty == false }
+
+    struct ClosedEntry { var title: String, url: URL?, date: Date, reopen: @MainActor () -> Void }
+
+    func recentlyClosed(limit: Int) -> [ClosedEntry] {
+        let tabs = (history?.recovery(reason: .closed, limit: limit) ?? []).map { row in
+            let url = URL(string: row.url)
+            return ClosedEntry(title: row.title.isEmpty ? url.map(Omnibox.display) ?? "Folder" : row.title, url: url, date: row.createdAt) { [weak self] in
+                guard let self, let record = history?.recovery(id: row.id) else { return }
+                let w = frontWindow ?? newWindow()
+                if w.restore(record) { _ = history?.deleteRecovery(id: row.id) }
+                if w.palette.isVisible { w.palette.closePalette() }
+            }
+        }
+        let windows = closedWindows.map { closed in
+            let n = closed.window.trees.map(\.tabCount).reduce(0, +)
+            return ClosedEntry(title: "Window with \(n) tab\(n == 1 ? "" : "s")", url: nil, date: closed.date) { [weak self] in
+                guard let self, let i = closedWindows.firstIndex(where: { $0.date == closed.date }) else { return }
+                let window = closedWindows.remove(at: i).window
+                saveClosedWindows()
+                newWindow(saved: window)
+            }
+        }
+        return Array((tabs + windows).sorted { $0.date > $1.date }.prefix(limit))
+    }
 
     /// Whatever was closed last: a tab (into `window`, or a new one when none is open) or a window.
     func reopenClosed(in window: BrowserWindowController?) {
@@ -256,9 +321,8 @@ final class Browser {
     }
 
     func restoreSession() -> Bool {
-        guard settings.tabs.restoreOnLaunch,
-              let s = try? JSONFile.read(SessionState.self, from: paths.sessionFile),
-              !s.windows.isEmpty else { return false }
+        defer { lastSession = nil }
+        guard settings.tabs.restoreOnLaunch, let s = lastSession, !s.windows.isEmpty else { return false }
         for w in s.windows { newWindow(saved: w) }
         return true
     }
@@ -305,6 +369,7 @@ final class Browser {
 
     func willTerminate() {
         AgentShare.shared.stop(quietly: true)
+        for w in windows { w.closePeek(attach: false) }
         let state = saveSession()
         history?.flush()
         _ = takeSnapshot(auto: true, captured: state)
@@ -321,11 +386,11 @@ final class Browser {
         do {
             applySettings(try Settings.load(from: paths.settingsFile))
         } catch { problems.append("settings.json: \(error.localizedDescription)") }
-        self.problems = problems
         if web.reloadUserCSS() { post(.anglUserCSS) }
         let keys = Commands.overrides
-        Commands.loadOverrides(paths)
+        if let problem = Commands.loadOverrides(paths) { problems.append(problem) }
         if keys != Commands.overrides { NSApp.mainMenu = Commands.buildMainMenu(); post(.anglKeys) }
+        self.problems = problems
         if !problems.isEmpty { frontWindow?.toast(problems.joined(separator: " · "), color: { $0.warn }) }
     }
 
@@ -465,6 +530,18 @@ final class Browser {
         post(.anglSites)
     }
 
+    /// Unhides everything on the page's site, wherever up its domain it was hidden.
+    func showHidden(on url: URL) {
+        guard let host = SiteStore.key(for: url) else { return }
+        var s = sites
+        for (key, o) in s.sites where o.hidden != nil && (host == key || host.hasSuffix("." + key)) {
+            var o = o
+            o.hidden = nil
+            s.sites[key] = o.isEmpty ? nil : o
+        }
+        setSites(s)
+    }
+
     func setSites(_ store: SiteStore) {
         sites = store
         try? JSONFile.write(sites, to: paths.sitesFile)
@@ -488,6 +565,6 @@ final class Browser {
     }
 
     func container(for tab: TabNode, in workspace: Workspace) -> Container {
-        workspaces.container(tab.containerID ?? workspace.containerID) ?? workspaces.containers[0]
+        tab.containerID.flatMap(workspaces.container) ?? workspaces.container(workspace.containerID) ?? workspaces.containers[0]
     }
 }

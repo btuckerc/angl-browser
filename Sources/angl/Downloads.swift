@@ -62,8 +62,19 @@ final class Downloads: NSObject, WKDownloadDelegate {
 
     /// Data WebKit already holds (a PDF saved from its viewer), logged like any download.
     func save(_ data: Data, suggestedFilename: String, from url: URL) {
-        let dest = destination(for: suggestedFilename)
-        let saved = (try? data.write(to: dest, options: .atomic)) != nil
+        var dest = destination(for: suggestedFilename)
+        var saved = false
+        // Another profile's angl can take the name first; its file stays.
+        for _ in 0..<20 {
+            do {
+                try data.write(to: dest, options: .withoutOverwriting)
+                saved = true
+            } catch CocoaError.fileWriteFileExists {
+                dest = destination(for: suggestedFilename)
+                continue
+            } catch { try? FileManager.default.removeItem(at: dest) }
+            break
+        }
         let item = DownloadItem(id: UUID().uuidString, filename: dest.lastPathComponent, url: url.absoluteString, path: dest.path,
                                 received: Int64(data.count), total: Int64(data.count), state: saved ? .done : .failed, date: Date())
         items.insert(item, at: 0)

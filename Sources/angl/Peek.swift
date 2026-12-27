@@ -170,6 +170,6 @@ final class LittleBar: FlatView {
     }
 
     override func mouseDown(with event: NSEvent) {
-        if event.clickCount == 2 { window?.performZoom(nil) } else { window?.performDrag(with: event) }
+        window?.titleBarClicked(event)
     }
 }

@@ -53,6 +53,35 @@ public struct BookmarkStore: Codable, Sendable {
         if !append(&root) { root.append(Bookmark(title: name, children: [bookmark])) }
     }
 
+    /// Adds imported bookmarks to the top-level folder `name`, folder by folder, leaving out pages already in it.
+    /// Returns how many were new.
+    @discardableResult
+    public mutating func merge(_ items: [Bookmark], intoFolderNamed name: String) -> Int {
+        let index = root.firstIndex { $0.title == name && $0.url == nil }
+        var folder = index.map { root[$0] } ?? Bookmark(title: name, children: [])
+        var known = Set(BookmarkStore(root: folder.children ?? []).flattened().compactMap(\.url)), added = 0
+        func merge(_ items: [Bookmark], into list: inout [Bookmark]) {
+            for item in items {
+                if let url = item.url {
+                    if known.insert(url).inserted { list.append(item); added += 1 }
+                } else if let i = list.firstIndex(where: { $0.title == item.title && $0.url == nil }) {
+                    var children = list[i].children ?? []
+                    merge(item.children ?? [], into: &children)
+                    list[i].children = children
+                } else {
+                    var children: [Bookmark] = []
+                    merge(item.children ?? [], into: &children)
+                    if !children.isEmpty { list.append(Bookmark(title: item.title, children: children)) }
+                }
+            }
+        }
+        var children = folder.children ?? []
+        merge(items, into: &children)
+        folder.children = children
+        if let index { root[index] = folder } else if added > 0 { root.append(folder) }
+        return added
+    }
+
     /// Removes a bookmark or folder recursively.
     public mutating func remove(id: UUID) {
         func removeItem(_ items: inout [Bookmark]) {

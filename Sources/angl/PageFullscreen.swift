@@ -104,6 +104,10 @@ extension BrowserWindowController {
             next.autoPictureInPicture = false
             Task { await next.pictureInPicture(.exit) }
         }
+        leavePictureInPicture(behind: previous)
+    }
+
+    func leavePictureInPicture(behind previous: Tab?) {
         guard browser.settings.content.autoPictureInPicture, let previous, previous.isPlaying,
               previous.webView?.superview == nil else { return }
         Task { [weak self] in

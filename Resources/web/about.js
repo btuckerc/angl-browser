@@ -33,7 +33,7 @@ document.querySelector('#createProfile').addEventListener('click', () => {
 document.querySelectorAll('[data-import]').forEach((button) => button.addEventListener('click', async () => {
   try {
     const r = await angl.call('import.run', { source: button.dataset.import });
-    toast(`imported ${r.imported} into ${r.folder}`);
+    if (r.folder) toast(`imported ${r.imported} into ${r.folder}`);
   } catch (e) {
     toast(e.message);
   }

@@ -1,7 +1,7 @@
 // Per-site override table
 let sites = [];
 // Each row's controls are named "<column> for <host>": the table headings don't name them.
-const COLUMNS = { javascript: 'JavaScript', blocker: 'Blocker', blockRemoteFonts: 'Remote fonts', square: 'Square', dark: 'Dark', hardening: 'Hardening', zoom: 'Zoom', volumeDB: 'Volume dB' };
+const COLUMNS = { javascript: 'JavaScript', blocker: 'Blocker', blockRemoteFonts: 'Block web fonts', square: 'Square', dark: 'Dark', hardening: 'Hardening', zoom: 'Zoom', volumeDB: 'Volume dB' };
 
 function triState(value, change, label) {
   const selected = value == null ? 'default' : value ? 'on' : 'off';

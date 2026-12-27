@@ -91,6 +91,7 @@ function layout() {
         S('tabs.restoreOnLaunch', 'Reopen tabs at launch', null, { keywords: 'restore startup session reopen restart previous' }),
         S('tabs.favorites', 'Favorites row', 'Favorite bookmarks above the tab tree.', { keywords: 'bookmarks favourites icons space' }),
         S('tabs.splitView', 'Split view', 'Two tabs side by side with ⌥⌘\\.', { keywords: 'panes split screen two tabs' }),
+        S('tabs.peekFromPins', 'Peek at links from pinned tabs', 'A link to another site opens over the page, so the pinned tab stays put.', { keywords: 'pin pinned preview overlay link stay' }),
         S('tabs.closeWindowWithLastTab', 'Close window with last tab', '⌘W on the last tab in every Space.', { keywords: 'quit cmd w last close empty' }),
         S('tabs.controlTab', '⌃⇥ goes through tabs', 'Last used: tap for the previous tab, hold ⌃ to pick from a list.', {
           options: [['order', 'In sidebar order'], ['recent', 'Last used first']], keywords: 'control tab switcher recent mru cycle most recently used order',
@@ -215,6 +216,7 @@ function layout() {
           options: [['screen', 'Fill the screen at once'], ['window', 'Fill the window'], ['native', 'macOS full screen']],
           keywords: 'fullscreen full screen video youtube twitch player space animation immersive theater',
         }),
+        S('tabs.miniPlayer', 'Player in the sidebar', 'Pause, float or go back to what plays in a tab out of view.', { keywords: 'mini player background music audio podcast now playing pause controls' }),
         S('content.autoPictureInPicture', 'Picture in Picture on tab switch', 'A playing video follows you when you switch tabs (⌥⌘P any time).', {
           keywords: 'pip picture in picture floating video mini player tab switch',
         }),

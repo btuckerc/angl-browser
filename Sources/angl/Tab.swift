@@ -42,6 +42,10 @@ final class Tab: NSObject, WKNavigationDelegate, WKUIDelegate {
     /// the failed address but is neither a visit nor that page's title.
     private var errorNavigation: WKNavigation?
     private var showsError = false
+    /// The address last loaded with its tracking codes taken off, until a page opens.
+    private var cleaned: URL?
+    /// The page's visit is in History already.
+    private var recorded = false
 
     init(node: TabNode, owner: BrowserWindowController) {
         self.node = node
@@ -53,9 +57,11 @@ final class Tab: NSObject, WKNavigationDelegate, WKUIDelegate {
 
     var protectsFromAutomaticRemoval: Bool {
         guard let webView else { return false }
-        return mediaPlaying || playingAudio
+        return mediaPlaying || playingAudio || edited
             || webView.cameraCaptureState == .active || webView.microphoneCaptureState == .active
     }
+    /// Something was written into the page's longer text fields since it loaded.
+    private var edited = false
     var url: URL? { webView?.url ?? node.url }
     var displayTitle: String {
         if !node.title.isEmpty { return node.title }
@@ -100,9 +106,11 @@ final class Tab: NSObject, WKNavigationDelegate, WKUIDelegate {
         PasskeyBridge.shared.documentGone(in: self)
         owner.endPageFullscreen(of: self, tellPage: false)
         owner.dropQuestions(from: self)
+        answerWaiting(false)
         guard let wv = webView else { return }
         iconRequest?.cancel()
         captureState()
+        edited = false
         observers.removeAll()
         if Tab.observesAudio { wv.removeObserver(self, forKeyPath: Tab.audioKey) }
         mediaFrames = [:]
@@ -216,6 +224,7 @@ final class Tab: NSObject, WKNavigationDelegate, WKUIDelegate {
             guard source != nil, source == webView.map(ObjectIdentifier.init), playing != playingAudio else { return }
             playingAudio = playing
             owner.tabChanged(self)
+            owner.playbackChanged(self)
         }
     }
 
@@ -300,6 +309,7 @@ final class Tab: NSObject, WKNavigationDelegate, WKUIDelegate {
     func invalidatePolicy() {
         let hadNightAudio = nightAudioInstalled
         let hadYouTubeFrames = youtubeFramesInstalled
+        let wasHidden = policy?.hidden ?? []
         applied = Applied()
         if let u = webView?.url {
             if ["http", "https"].contains(u.scheme?.lowercased() ?? "") {
@@ -318,6 +328,9 @@ final class Tab: NSObject, WKNavigationDelegate, WKUIDelegate {
                 }
             }
             _ = applyPolicy(for: u)
+        }
+        if let p = policy, p.hidden != wasHidden {
+            webView?.evaluateJavaScript(InjectedScripts.hiddenScript(p.hidden), in: nil, in: InjectedScripts.world) { _ in }
         }
         // Night audio follows the switch in the open page too. Off hands back native audio at once;
         // on resumes a script that is already there, or installs it for the page's next video (the
@@ -390,6 +403,21 @@ final class Tab: NSObject, WKNavigationDelegate, WKUIDelegate {
         }
     }
 
+    /// For the sidebar's player: the first frame with something worth showing. Sound a page makes without
+    /// an element in it (Web Audio, a detached player) can't be paused from here, so it isn't shown.
+    func nowPlaying(_ action: String = "") async -> MiniPlayer.Playing? {
+        guard let wv = webView else { return nil }
+        let script = browser.web.scripts.source("now-playing.js")
+        let frames: [WKFrameInfo?] = [nil] + mediaFrames.values.map(\.info).filter { !$0.isMainFrame }
+        for frame in frames {
+            guard let r = try? await wv.callAsyncJavaScript(script, arguments: ["action": action], in: frame,
+                                                            contentWorld: InjectedScripts.world) as? [String: Any] else { continue }
+            return .init(title: r["title"] as? String ?? "", artist: r["artist"] as? String ?? "",
+                         paused: r["paused"] as? Bool ?? false, video: r["video"] as? Bool ?? false)
+        }
+        return nil
+    }
+
     func applyVolume() {
         guard webView != nil else { return }
         applyNativeMute()
@@ -423,6 +451,7 @@ final class Tab: NSObject, WKNavigationDelegate, WKUIDelegate {
         case "anglStatus":
             let href = (body["href"] as? String).flatMap(URL.init(string:))
             switch body["type"] as? String {
+            case "edited": edited = true
             case "context":
                 contextLink = href
                 contextSelection = body["selection"] as? String ?? ""
@@ -438,6 +467,7 @@ final class Tab: NSObject, WKNavigationDelegate, WKUIDelegate {
                     if playing, !message.frameInfo.isMainFrame { sendVolume(to: message.frameInfo) }
                 }
                 if isPlaying != wasPlaying { owner.tabChanged(self) }
+                owner.playbackChanged(self)
             default: owner.showHover(href, from: self)
             }
         default:
@@ -473,6 +503,14 @@ final class Tab: NSObject, WKNavigationDelegate, WKUIDelegate {
                 owner.peek(url, from: self)
                 return (.cancel, preferences)
             }
+            // tabs.peekFromPins: a pinned tab stays on its site.
+            if web, mainFrame, browser.settings.tabs.peekFromPins, flags.isDisjoint(with: [.shift, .command, .option, .control]),
+               Tab.byUser(action), owner.active === self, owner.tree.isPinned(node),
+               let here = self.url.flatMap(SiteStore.key(for:)), let there = SiteStore.key(for: url),
+               here != there, !here.hasSuffix("." + there), !there.hasSuffix("." + here) {
+                owner.peek(url, from: self)
+                return (.cancel, preferences)
+            }
         }
         guard mainFrame else { return (.allow, preferences) }
 
@@ -490,21 +528,24 @@ final class Tab: NSObject, WKNavigationDelegate, WKUIDelegate {
         let get = (action.request.httpMethod ?? "GET") == "GET"
         if web, get {
             if !steered, let rule = Engine.rule(for: url, in: browser.settings.engines.rules), let engine = Engine.engine(id: rule.engine),
-               Handoff.appURL(for: engine) != nil {
+               Handoff.appURL(for: engine) != nil, mayLeave(webView) {
                 _ = await Handoff.open(url, in: engine)
                 // The other browser may take seconds to start; the tab or its window can be gone by then.
                 guard self.webView === webView else { return (.cancel, preferences) }
                 owner.toast("opened in \(engine.name)", color: { $0.secondary })
-                if webView.backForwardList.currentItem == nil { owner.close(self, subtree: false) }
+                if webView.backForwardList.currentItem == nil { owner.close(self, subtree: false, remember: false) }
                 return (.cancel, preferences)
             }
             if !steered, let ws = owner.workspaceClaiming(url, from: self) {
                 owner.reopen(url, in: ws, from: self)
                 return (.cancel, preferences)
             }
-            if browser.settings.privacy.cleanURLs {
+            // Back, Forward and Reload go where the page already was. A site that answers the clean address
+            // by adding its codes again gets its way rather than a loop.
+            if browser.settings.privacy.cleanURLs, action.navigationType != .backForward, action.navigationType != .reload {
                 let clean = CleanURL.clean(url)
-                if clean != url {
+                if clean != url, clean != cleaned {
+                    cleaned = clean
                     webView.load(URLRequest(url: clean))
                     return (.cancel, preferences)
                 }
@@ -555,7 +596,7 @@ final class Tab: NSObject, WKNavigationDelegate, WKUIDelegate {
     /// mailto:, zoommtg:, … go to their apps. A site asks once per kind of link; mail, phone and
     /// message links only start a draft, so they open as they always have.
     private func openApp(_ url: URL, from origin: WKSecurityOrigin?) async {
-        guard let scheme = url.scheme?.lowercased() else { return }
+        guard let scheme = url.scheme?.lowercased(), let page = webView, mayLeave(page) else { return }
         guard let app = NSWorkspace.shared.urlForApplication(toOpen: url) else {
             owner.toast("no app opens \(scheme): links", color: { $0.muted })
             return
@@ -586,6 +627,12 @@ final class Tab: NSObject, WKNavigationDelegate, WKUIDelegate {
     }
     private var askingForApp = false
 
+    /// Starting another app takes the screen over, so a page can do it only from the tab being looked at.
+    /// A tab with no page yet was just opened by a click, on the link it is about to follow.
+    private func mayLeave(_ page: WKWebView) -> Bool {
+        page.backForwardList.currentItem == nil || (owner.active === self && NSApp.isActive && browser.frontWindow === owner)
+    }
+
     /// A real click or key press, not one the page's script made up.
     private static func byUser(_ action: WKNavigationAction) -> Bool {
         let key = "_userInitiatedAction"
@@ -597,7 +644,7 @@ final class Tab: NSObject, WKNavigationDelegate, WKUIDelegate {
         guard wv.backForwardList.currentItem == nil else { return }
         DispatchQueue.main.async { [weak self] in
             guard let self, self.webView === wv else { return }
-            self.owner.close(self, subtree: false)
+            self.owner.close(self, subtree: false, remember: false)
         }
     }
 
@@ -610,6 +657,12 @@ final class Tab: NSObject, WKNavigationDelegate, WKUIDelegate {
         owner.dropQuestions(from: self)
         showsError = navigation != nil && navigation === errorNavigation
         errorNavigation = nil
+        cleaned = nil
+        edited = false
+        dialogs = 0
+        silenced = false
+        answerWaiting(false)
+        recordSoon(webView)
         owner.endPageFullscreen(of: self, tellPage: false)
         if let p = policy { webView.pageZoom = p.zoom }
         iconRequest?.cancel()
@@ -621,10 +674,26 @@ final class Tab: NSObject, WKNavigationDelegate, WKUIDelegate {
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        guard let u = webView.url, !showsError else { return }
-        browser.history?.record(url: u, title: webView.title, typed: false)
+        guard webView.url != nil, !showsError else { return }
+        recordVisit(webView)
         browser.markSessionDirty()
         loadFavicon()
+    }
+
+    /// Pages that go on loading for minutes are visits too: a page counts once it has been up for two seconds.
+    private func recordSoon(_ webView: WKWebView) {
+        recorded = false
+        guard !showsError, let item = webView.backForwardList.currentItem else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self, weak webView] in
+            guard let self, let webView, self.webView === webView, webView.backForwardList.currentItem === item else { return }
+            recordVisit(webView)
+        }
+    }
+
+    private func recordVisit(_ webView: WKWebView) {
+        guard !recorded, !showsError, let u = webView.url else { return }
+        recorded = true
+        browser.history?.record(url: u, title: webView.title, typed: false)
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: any Error) {
@@ -642,18 +711,60 @@ final class Tab: NSObject, WKNavigationDelegate, WKUIDelegate {
         return !(e.domain == "WebKitErrorDomain" && (e.code == 102 || e.code == 204)) // policy change / plug-in
     }
 
-    /// Stands in for the page at its own address, so Back, Forward and Reload treat it like the page.
+    /// Stands in for the page at its own address, so Back, Forward and Reload treat it like the page. Says what
+    /// went wrong and what could help.
     private func showError(_ error: any Error, in webView: WKWebView) {
         let e = error as NSError
         let failing = (e.userInfo[NSURLErrorFailingURLErrorKey] as? URL) ?? webView.url ?? node.url
+        let host = failing?.host() ?? "this page"
+        var title = e.localizedDescription, hint = ""
+        var links: [(String, URL)] = failing.map { [("Try again", $0)] } ?? []
+        var offline = false
+        switch e.domain == NSURLErrorDomain ? e.code : 0 {
+        case NSURLErrorNotConnectedToInternet:
+            title = "You’re offline"
+            hint = "The page loads once there is a connection again."
+            offline = true
+        case NSURLErrorCannotFindHost, NSURLErrorDNSLookupFailed:
+            title = "Can’t find \(host)"
+            hint = "Check the address for typos."
+            if let search = Settings.searchURL(template: browser.settings.search.engine, query: host) { links.append(("Search for \(host)", search)) }
+        case NSURLErrorCannotConnectToHost:
+            title = "\(host) isn’t answering"
+            hint = "The server may be down, or nothing is running at this address."
+            if failing?.scheme == "https", var c = failing.flatMap({ URLComponents(url: $0, resolvingAgainstBaseURL: false) }), c.port == nil {
+                c.scheme = "http"
+                if let u = c.url { links.append(("Open without encryption (http)", u)) }
+            }
+        case NSURLErrorTimedOut:
+            title = "\(host) took too long to answer"
+        case NSURLErrorNetworkConnectionLost:
+            title = "The connection to \(host) was lost"
+        case NSURLErrorHTTPTooManyRedirects:
+            title = "\(host) keeps redirecting"
+            hint = "Clearing this site’s data (Site Settings) often helps."
+        case NSURLErrorSecureConnectionFailed:
+            title = "Can’t make a secure connection to \(host)"
+        case NSURLErrorServerCertificateHasBadDate, NSURLErrorServerCertificateNotYetValid:
+            title = "\(host)’s certificate is out of date"
+            hint = "Either the site forgot to renew it, or this Mac’s clock is wrong."
+        case NSURLErrorServerCertificateUntrusted, NSURLErrorServerCertificateHasUnknownRoot:
+            title = "Can’t verify that this is \(host)"
+            hint = "Its certificate isn’t from an authority this Mac trusts, or is for another name. Someone could be in between."
+        default: break
+        }
+        if let proxy = container.proxy, !offline { hint += (hint.isEmpty ? "" : " ") + "The \(container.name) container connects through \(proxy.label)." }
         let s = browser.style.theme.color
         let html = """
-        <!doctype html><meta charset="utf-8"><title>can't open \(escape(failing?.host() ?? "page"))</title>
+        <!doctype html><meta charset="utf-8"><title>\(escape(title))</title>
         <style>body{background:\(s.bg.base);color:\(s.fg.primary);font:13px ui-monospace,monospace;padding:12vh 10vw}
         h1{font-size:15px;font-weight:normal;color:\(s.danger)}p{color:\(s.fg.secondary);overflow-wrap:anywhere}
-        a{color:\(s.accent)}</style>
-        <h1>\(escape(e.localizedDescription))</h1><p>\(escape(failing?.absoluteString ?? ""))</p>
-        \(failing.map { "<p><a href=\"\(escape($0.absoluteString))\">Try again</a></p>" } ?? "")
+        small{color:\(s.fg.muted);font-size:11px}a{color:\(s.accent)}</style>
+        <h1>\(escape(title))</h1><p>\(escape(failing.map(Omnibox.display) ?? ""))</p>
+        \(hint.isEmpty ? "" : "<p>\(escape(hint))</p>")
+        \(links.map { "<p><a href=\"\(escape($0.1.absoluteString))\">\(escape($0.0))</a></p>" }.joined())
+        \(title == e.localizedDescription ? "" : "<small>\(escape(e.localizedDescription))</small>")
+        \(offline ? "<script>addEventListener('online',()=>location.reload())</script>" : "")
         """
         errorNavigation = failing.map { webView.loadSimulatedRequest(URLRequest(url: $0), responseHTML: html) }
             ?? webView.loadHTMLString(html, baseURL: nil)
@@ -668,9 +779,9 @@ final class Tab: NSObject, WKNavigationDelegate, WKUIDelegate {
         -> (URLSession.AuthChallengeDisposition, URLCredential?) {
         let method = challenge.protectionSpace.authenticationMethod
         guard method == NSURLAuthenticationMethodHTTPBasic || method == NSURLAuthenticationMethodHTTPDigest,
-              challenge.previousFailureCount < 3, let window = owner.window else {
-            return (.performDefaultHandling, nil)
-        }
+              challenge.previousFailureCount < 3 else { return (.performDefaultHandling, nil) }
+        // Before it has a page there is nothing to look at yet, but the tab still says what it waits for.
+        guard await shown(), let window = owner.window else { return (.cancelAuthenticationChallenge, nil) }
         let alert = NSAlert()
         alert.messageText = "Sign in to \(challenge.protectionSpace.host)"
         alert.informativeText = challenge.protectionSpace.realm ?? ""
@@ -699,7 +810,8 @@ final class Tab: NSObject, WKNavigationDelegate, WKUIDelegate {
         playingAudio = false
         owner.endPageFullscreen(of: self, tellPage: false)
         owner.tabChanged(self)
-        guard owner.active === self else { unload(); return }
+        answerWaiting(false)
+        guard owner.isShown(self) else { unload(); return }
         // Reload once; a page that dies again right away stays down until the user reloads it,
         // so a crash loop can't keep spawning WebContent processes.
         if Date().timeIntervalSince(crashReloadedAt) > 10 {
@@ -724,8 +836,45 @@ final class Tab: NSObject, WKNavigationDelegate, WKUIDelegate {
     func mayCloseNow() -> Bool {
         let tryClose = NSSelectorFromString("_tryClose")
         guard let wv = webView, wv.responds(to: tryClose) else { return true }
+        // A page that hung can't answer: closing it again closes it.
+        if let askedToClose, !answering, Date().timeIntervalSince(askedToClose) > 1.5 { return true }
         typealias TryClose = @convention(c) (AnyObject, Selector) -> Bool
-        return unsafeBitCast(wv.method(for: tryClose), to: TryClose.self)(wv, tryClose)
+        let now = unsafeBitCast(wv.method(for: tryClose), to: TryClose.self)(wv, tryClose)
+        if !now, askedToClose == nil { askedToClose = Date() }
+        return now
+    }
+    private var askedToClose: Date?
+    private var answering = false
+
+    /// The page's own "leave?" question.
+    func mayLeavePage() async -> Bool {
+        answering = true
+        defer { answering = false; askedToClose = nil }
+        return await panel("Changes you made may not be saved.", title: "Leave this page?", buttons: ["Leave", "Stay"]) == .alertFirstButtonReturn
+    }
+
+    // MARK: Waiting to be looked at
+
+    private var waiters: [CheckedContinuation<Bool, Never>] = []
+    var isWaiting: Bool { !waiters.isEmpty }
+
+    /// A page out of view waits with its questions until its tab is opened, rather than taking the window over.
+    /// False when the page is gone first.
+    func shown() async -> Bool {
+        if owner.isShown(self) { return true }
+        if !isWaiting { owner.toast("“\(owner.titleForTab(node, live: self).prefix(40))” has a question", color: { $0.secondary }) }
+        return await withCheckedContinuation {
+            waiters.append($0)
+            owner.tabChanged(self)
+        }
+    }
+
+    func answerWaiting(_ shown: Bool) {
+        guard isWaiting else { return }
+        let all = waiters
+        waiters = []
+        for w in all { w.resume(returning: shown) }
+        owner.tabChanged(self)
     }
 
     func webViewDidClose(_ webView: WKWebView) {
@@ -763,15 +912,25 @@ final class Tab: NSObject, WKNavigationDelegate, WKUIDelegate {
         return r == .alertFirstButtonReturn ? field.stringValue : nil
     }
 
+    /// Dialogs since the page loaded, and whether it was told to stop.
+    private var dialogs = 0
+    private var silenced = false
+
     private func panel(_ text: String, frame: WKFrameInfo, buttons: [String], accessory: NSView? = nil) async
         -> NSApplication.ModalResponse {
+        guard !silenced else { return .alertSecondButtonReturn }
         let host = frame.securityOrigin.host
-        return await panel(text, title: host.isEmpty ? "This page says" : host, buttons: buttons, accessory: accessory)
+        dialogs += 1
+        return await panel(text, title: host.isEmpty ? "This page says" : host, buttons: buttons, accessory: accessory, again: dialogs > 1)
     }
 
-    func panel(_ text: String, title: String, buttons: [String], accessory: NSView? = nil) async -> NSApplication.ModalResponse {
-        if owner.active !== self { owner.activate(self) }
+    /// `again`: the page has asked before, so it can be told to stop.
+    func panel(_ text: String, title: String, buttons: [String], accessory: NSView? = nil, again: Bool = false) async -> NSApplication.ModalResponse {
+        guard await shown() else { return .alertSecondButtonReturn }
         let alert = NSAlert()
+        alert.showsSuppressionButton = again
+        alert.suppressionButton?.title = "Don’t let this page ask again"
+        defer { if again, alert.suppressionButton?.state == .on { silenced = true } }
         alert.messageText = title
         alert.informativeText = text
         for b in buttons { alert.addButton(withTitle: b) }
@@ -783,6 +942,7 @@ final class Tab: NSObject, WKNavigationDelegate, WKUIDelegate {
 
     func webView(_ webView: WKWebView, runOpenPanelWith parameters: WKOpenPanelParameters,
                  initiatedByFrame frame: WKFrameInfo) async -> [URL]? {
+        guard await shown() else { return nil }
         let panel = NSOpenPanel()
         panel.allowsMultipleSelection = parameters.allowsMultipleSelection
         panel.canChooseDirectories = parameters.allowsDirectories
@@ -912,6 +1072,7 @@ final class AnglWebView: WKWebView {
                 tab.owner.peek(link, from: tab)
             },
             ClosureMenuItem("Open Link in New Window") { [weak tab] in tab?.browser.newWindow(open: link) },
+            ClosureMenuItem("Copy Clean Link") { [weak tab] in tab?.owner.copyLinks([link]) },
         ]
         if tab.browser.settings.tabs.splitView, tab.owner.active === tab {
             extra.append(ClosureMenuItem("Open Link in Split View") { [weak tab] in

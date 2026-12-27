@@ -200,24 +200,25 @@ public final class TabTree {
         return allTabs.filter { gone.contains($0.id) }
     }
 
-    /// Next tab to show after `node` closes: the previous sibling's last tab, else (when children are
-    /// promoted) its first child, else the next sibling, else the nearest ancestor tab, else any tab.
     public func successor(of node: TabNode, closingSubtree: Bool = false) -> TabNode? {
-        if isPinned(node) {
-            let others = pinned.filter { $0 !== node }
-            return others.last ?? root.children.flatMap(\.subtree).first { !$0.isFolder }
+        successor(of: node, closing: Set(closingSubtree ? node.subtree.map(\.id) : [node.id]))
+    }
+
+    /// Next tab to show after everything in `gone` closes, looking outward from `node`: the previous
+    /// sibling's last tab, else its first child that stays, else the next sibling, else the parent tab,
+    /// and the same again around a parent that is a folder or closes too; else any tab.
+    public func successor(of node: TabNode, closing gone: Set<UUID>) -> TabNode? {
+        let stays = { (n: TabNode) in !n.isFolder && !gone.contains(n.id) }
+        if isPinned(node) { return pinned.last(where: stays) ?? allTabs.first(where: stays) }
+        var at = node
+        while let p = at.parent, let i = p.children.firstIndex(where: { $0 === at }) {
+            for s in p.children[..<i].reversed() { if let t = s.subtree.last(where: stays) { return t } }
+            if let t = at.subtree.first(where: stays) { return t }
+            for s in p.children[(i + 1)...] { if let t = s.subtree.first(where: stays) { return t } }
+            if stays(p) { return p }
+            at = p
         }
-        let gone = Set(closingSubtree ? node.subtree.map(\.id) : [node.id])
-        if let p = node.parent, let i = p.children.firstIndex(where: { $0 === node }) {
-            for s in p.children[..<i].reversed() { if let t = s.subtree.last(where: { !$0.isFolder }) { return t } }
-            if !closingSubtree, let t = node.children.lazy.compactMap({ $0.subtree.first { !$0.isFolder } }).first {
-                return t
-            }
-            for s in p.children[(i + 1)...] { if let t = s.subtree.first(where: { !$0.isFolder }) { return t } }
-            var a: TabNode? = p
-            while let n = a, n !== root { if !n.isFolder { return n }; a = n.parent }
-        }
-        return allTabs.first { !gone.contains($0.id) }
+        return allTabs.first(where: stays)
     }
 
     private func promoteChildren(of node: TabNode) {

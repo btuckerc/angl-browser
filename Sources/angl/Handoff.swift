@@ -64,11 +64,10 @@ enum Importing {
             folder = "Chrome"
             marks = try Importers.chromeBookmarks(json: home.appendingPathComponent("Library/Application Support/Google/Chrome/Default/Bookmarks"))
             if let h = b.history {
-                let hist = (try? Importers.chromeHistory(sqlite: home.appendingPathComponent("Library/Application Support/Google/Chrome/Default/History"))) ?? []
-                for item in hist.prefix(20000) {
-                    if let u = URL(string: item.url) { h.record(url: u, title: item.title, typed: false) }
-                }
+                let file = home.appendingPathComponent("Library/Application Support/Google/Chrome/Default/History")
+                h.importVisits((try? Importers.chromeHistory(sqlite: file)) ?? [])
             }
+        case "arc": return try await arc(home, window: window)
         case "html":
             folder = "Imported"
             let panel = NSOpenPanel()
@@ -104,13 +103,56 @@ enum Importing {
             throw PageCommands.Failure(message: "unknown source \(source)")
         }
         var store = b.bookmarks
-        let count = marks.reduce(0) { $0 + countLeaves($1) }
-        store.root.append(Bookmark(title: folder, children: marks))
+        let count = store.merge(marks, intoFolderNamed: folder)
         b.setBookmarks(store)
         return (count, folder)
     }
 
-    private static func countLeaves(_ b: Bookmark) -> Int {
-        b.url != nil ? 1 : (b.children ?? []).map(countLeaves).reduce(0, +)
+    /// Each of Arc's Spaces becomes a Space with its pins, folders and open tabs, none of them loaded. Spaces of
+    /// another Arc profile share a container of their own. Spaces imported before are left as they are now.
+    private static func arc(_ home: URL, window: BrowserWindowController?) async throws -> (Int, String) {
+        var file = home.appendingPathComponent("Library/Application Support/Arc/StorableSidebar.json")
+        if !FileManager.default.fileExists(atPath: file.path) {
+            // Arc is gone from this Mac, but its sidebar may be in a backup.
+            let panel = NSOpenPanel()
+            panel.message = "Choose Arc’s StorableSidebar.json"
+            panel.allowedContentTypes = [.json]
+            guard await PageCommands.present(panel, window) == .OK, let url = panel.url else { return (0, "") }
+            file = url
+        }
+        guard let sidebar = try? ArcSidebar(Data(contentsOf: file)) else {
+            throw PageCommands.Failure(message: "couldn't read Arc's sidebar")
+        }
+        let b = Browser.shared!
+        var cfg = b.workspaces
+        let spaces = sidebar.spaces.filter { cfg.workspace($0.id) == nil }
+        guard !spaces.isEmpty else {
+            throw PageCommands.Failure(message: sidebar.spaces.isEmpty ? "no Spaces in Arc's sidebar" : "Arc's Spaces are already here")
+        }
+        let palette = b.theme.color.workspaces
+        for s in spaces {
+            var container = cfg.container(Container.defaultID) ?? cfg.containers[0]
+            if s.profile != "Default" {
+                let name = "Arc \(s.profile)"
+                if let known = cfg.containers.first(where: { $0.name == name }) { container = known } else {
+                    container = Container(name: name, color: palette.isEmpty ? container.color : palette[cfg.containers.count % palette.count])
+                    cfg.containers.append(container)
+                }
+            }
+            cfg.workspaces.append(Workspace(id: s.id, name: s.name, color: s.color ?? container.color, containerID: container.id))
+        }
+        b.setWorkspaces(cfg)
+        let w = window.flatMap { $0.little ? nil : $0 } ?? b.mainWindow ?? b.newWindow()
+        // Counted first: adding a tree moves its tabs out of it.
+        let tabs = spaces.reduce(0) { $0 + $1.tree.allTabs.count }
+        for s in spaces { w.add(s.tree, to: s.id) }
+        var store = b.bookmarks
+        let known = Set(store.flattened().compactMap(\.url))
+        let favorites = sidebar.favorites.filter { !known.contains($0.url ?? "") }
+        if !favorites.isEmpty {
+            store.root.append(Bookmark(title: "Arc favorites", children: favorites))
+            b.setBookmarks(store)
+        }
+        return (tabs + favorites.count, spaces.count == 1 ? "the Space \(spaces[0].name)" : "\(spaces.count) new Spaces")
     }
 }

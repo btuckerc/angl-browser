@@ -15,9 +15,21 @@ public enum JSONFile {
         return d
     }
 
+    /// nil only when there is no file; one that can't be read or decoded throws.
     public static func read<T: Decodable>(_ type: T.Type, from url: URL) throws -> T? {
-        guard let data = try? Data(contentsOf: url) else { return nil }
-        return try decoder().decode(type, from: data)
+        guard FileManager.default.fileExists(atPath: url.path) else { return nil }
+        return try decoder().decode(type, from: Data(contentsOf: url))
+    }
+
+    /// Moves a file that can't be read out of the way, so the next save doesn't replace what is in it.
+    /// Returns its new name.
+    public static func setAside(_ url: URL, now: Date = Date()) -> String? {
+        let stamp = DateFormatter()
+        stamp.locale = Locale(identifier: "en_US_POSIX")
+        stamp.dateFormat = "yyyy-MM-dd-HHmmss"
+        let name = "\(url.deletingPathExtension().lastPathComponent).unreadable-\(stamp.string(from: now)).\(url.pathExtension)"
+        do { try FileManager.default.moveItem(at: url, to: url.deletingLastPathComponent().appendingPathComponent(name)) } catch { return nil }
+        return name
     }
 
     /// Atomic write (temp file + rename), so editors watching the file and crashes never see half a file.

@@ -21,12 +21,19 @@ final class SidebarView: MaterialView, NSOutlineViewDataSource, NSOutlineViewDel
     private let newTab = GlyphButton()
     private var belowTabs: NSTrackingArea?
     private let footer: DownloadsFooter
+    let player: MiniPlayer
     /// 1 pt right border or seam outline as a layer-backed strip so SidebarView needs no IOSurface.
     private let seam = PassiveFlatView()
     private var outlineColorOverride: NSColor?
     private var outlineWidth: CGFloat = 1
     private var outlineVisible = false
     private var renaming: TabNode?
+    var isInUse: Bool {
+        guard renaming == nil, let window else { return renaming != nil }
+        return bounds.insetBy(dx: -16, dy: 0).contains(convert(window.mouseLocationOutsideOfEventStream, from: nil))
+    }
+    /// The tab last scrolled to: a list scrolled elsewhere stays there until another tab is shown.
+    private weak var scrolledTo: TabNode?
     private var renameStart = ""
     /// True while reloadData re-expands rows; expand/collapse callbacks must not persist it.
     private var syncing = false
@@ -54,6 +61,7 @@ final class SidebarView: MaterialView, NSOutlineViewDataSource, NSOutlineViewDel
         favorites = FavoriteStrip(owner: owner)
         pinned = PinnedRows(owner: owner)
         footer = DownloadsFooter(owner: owner)
+        player = MiniPlayer(owner: owner)
         super.init(frame: .zero)
         let col = NSTableColumn(identifier: .init("tab"))
         outline.addTableColumn(col)
@@ -92,7 +100,7 @@ final class SidebarView: MaterialView, NSOutlineViewDataSource, NSOutlineViewDel
         newTab.toolTip = "New Tab"
         newTab.isHidden = true
         newTab.action = { [weak owner] in owner?.newTab() }
-        for v: NSView in [seam, paletteHeader, favorites, strip, pinned, scroll, newTab, footer] { addSubview(v) }
+        for v: NSView in [seam, paletteHeader, favorites, strip, pinned, scroll, newTab, player, footer] { addSubview(v) }
         addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self))
         applyStyle(reload: false)
     }
@@ -119,6 +127,7 @@ final class SidebarView: MaterialView, NSOutlineViewDataSource, NSOutlineViewDel
         newTab.hoverFill = style.rowHover
         newTab.cornerRadius = style.smallRadius
         footer.applyStyle()
+        player.applyStyle()
         updatePaletteHeader()
         needsLayout = true
         if shouldReload { reload() }
@@ -133,8 +142,10 @@ final class SidebarView: MaterialView, NSOutlineViewDataSource, NSOutlineViewDel
         paletteHeader.frame = NSRect(x: 0, y: 0, width: w, height: headerH)
         if paletteHeaderVisible { paletteHeader.needsLayout = true }
         let top = headerH
-        let fh: CGFloat = footer.isHidden ? 0 : 24
-        footer.frame = NSRect(x: 0, y: bounds.height - fh, width: w, height: fh)
+        let downloadsH: CGFloat = footer.isHidden ? 0 : 24, playerH: CGFloat = player.isHidden ? 0 : MiniPlayer.height
+        let fh = downloadsH + playerH
+        footer.frame = NSRect(x: 0, y: bounds.height - downloadsH, width: w, height: downloadsH)
+        player.frame = NSRect(x: 0, y: bounds.height - fh, width: w, height: playerH)
         let selector = owner.browser.theme.sidebar.spaces
         let stripAtBottom = selector == .bottom
         let stripH: CGFloat = selector == .hidden ? 0 : 28
@@ -235,11 +246,12 @@ final class SidebarView: MaterialView, NSOutlineViewDataSource, NSOutlineViewDel
                 if !outline.selectedRowIndexes.contains(row) || outline.selectedRowIndexes.count > 1 {
                     outline.selectRowIndexes([row], byExtendingSelection: false)
                 }
-                outline.scrollRowToVisible(row)
+                if scrolledTo !== a { outline.scrollRowToVisible(row) }
             } else {
                 outline.deselectAll(nil)
             }
         }
+        scrolledTo = owner.shownNode
         updateFooter()
     }
 
@@ -328,8 +340,9 @@ final class SidebarView: MaterialView, NSOutlineViewDataSource, NSOutlineViewDel
 
     func outlineView(_ outlineView: NSOutlineView, acceptDrop info: any NSDraggingInfo, item: Any?, childIndex index: Int) -> Bool {
         let parent = item as? TabNode
-        let dragged = draggedNodes(info)
-        if !dragged.isEmpty {
+        if !draggedNodes(info).isEmpty {
+            // Tabs from another window arrive at the end of the tree, so the place dropped at still holds.
+            let dragged = adoptDragged(info)
             var i = index
             for n in dragged {
                 let container = parent ?? tree.root
@@ -359,11 +372,25 @@ final class SidebarView: MaterialView, NSOutlineViewDataSource, NSOutlineViewDel
         return true
     }
 
+    /// The window the drag started in.
+    private func source(_ info: any NSDraggingInfo) -> BrowserWindowController {
+        (info.draggingSource as? NSView)?.window?.windowController as? BrowserWindowController ?? owner
+    }
+
+    /// Dragged tabs, brought into this window and Space first when they come from another one.
+    func adoptDragged(_ info: any NSDraggingInfo) -> [TabNode] {
+        let from = source(info), nodes = draggedNodes(info)
+        guard from !== owner else { return nodes }
+        let space = owner.workspaceID
+        return nodes.compactMap { from.move($0, to: owner, space: space) }
+    }
+
     func draggedNodes(_ info: any NSDraggingInfo) -> [TabNode] {
         guard info.draggingSource as? NSView != nil else { return [] }
         let ids = info.draggingPasteboard.pasteboardItems?.compactMap { $0.string(forType: .anglTab) } ?? []
         // Drop children whose ancestor is also dragged: they travel with it.
-        let nodes = ids.compactMap { UUID(uuidString: $0) }.compactMap { owner.tree.node($0) }
+        let from = source(info)
+        let nodes = ids.compactMap { UUID(uuidString: $0) }.compactMap { from.tree.node($0) }
         return nodes.filter { n in !nodes.contains { $0 !== n && $0.isAncestor(of: n) } }
     }
 
@@ -472,7 +499,11 @@ final class SidebarView: MaterialView, NSOutlineViewDataSource, NSOutlineViewDel
         guard row >= 0, let n = outline.item(atRow: row) as? TabNode else { return }
         let flags = NSApp.currentEvent?.modifierFlags ?? []
         if flags.contains(.command) || flags.contains(.shift) { return } // building a selection
-        if n.isFolder { return }
+        if n.isFolder {
+            // The second click of a double-click renames it instead.
+            if NSApp.currentEvent?.clickCount ?? 1 < 2 { n.collapsed ? outline.animator().expandItem(n) : outline.animator().collapseItem(n) }
+            return
+        }
         owner.activate(owner.tab(n))
         // The click is about reading that page: Space and the arrows belong to it (⇧⌘E for the tree).
         owner.focusContent()
@@ -482,7 +513,9 @@ final class SidebarView: MaterialView, NSOutlineViewDataSource, NSOutlineViewDel
         let row = outline.clickedRow
         if row < 0 { owner.newTab(); return }
         guard let n = outline.item(atRow: row) as? TabNode, n.isFolder else { return }
-        if let first = n.subtree.first(where: { !$0.isFolder }) { owner.activate(owner.tab(first)) }
+        // Undo the first click's folding.
+        n.collapsed ? outline.expandItem(n) : outline.collapseItem(n)
+        beginRename(n)
     }
 
     var selectedNodes: [TabNode] {
@@ -494,8 +527,7 @@ final class SidebarView: MaterialView, NSOutlineViewDataSource, NSOutlineViewDel
     }
 
     func closeSelection() {
-        let nodes = selectedNodes
-        for n in nodes where owner.tree.node(n.id) != nil { owner.close(node: n, subtree: false) }
+        owner.close(selectedNodes, subtree: false, ask: true)
     }
 
     // MARK: Rename inline
@@ -566,12 +598,9 @@ final class SidebarView: MaterialView, NSOutlineViewDataSource, NSOutlineViewDel
             menu.addItem(ClosureMenuItem("Reload") { t.reload(fromOrigin: false) })
             menu.addItem(ClosureMenuItem("Duplicate") { [weak o] in o?.duplicate(t) })
             menu.addItem(ClosureMenuItem("Rename…") { [weak o] in o?.rename(n) })
-            let links = selection.compactMap { $0.url.map { CleanURL.clean($0).absoluteString } }
+            let links = selection.compactMap(\.url)
             if !links.isEmpty {
-                menu.addItem(ClosureMenuItem(links.count > 1 ? "Copy \(links.count) Links" : "Copy Link") {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(links.joined(separator: "\n"), forType: .string)
-                })
+                menu.addItem(ClosureMenuItem(links.count > 1 ? "Copy \(links.count) Links" : "Copy Link") { [weak o] in o?.copyLinks(links) })
             }
             menu.addItem(ClosureMenuItem(o.tree.isPinned(n) ? "Unpin" : "Pin") { [weak o] in o?.togglePin(t) })
             if o.browser.settings.tabs.favorites, n.url != nil {
@@ -633,11 +662,10 @@ final class SidebarView: MaterialView, NSOutlineViewDataSource, NSOutlineViewDel
         }
         menu.addItem(.separator())
         menu.addItem(ClosureMenuItem(n.isFolder ? "Close Folder (keep tabs)" : "Close") { [weak o] in
-            guard let o else { return }
-            for s in selection { if o.tree.node(s.id) != nil { o.close(node: s, subtree: false) } }
+            o?.close(selection, subtree: false, ask: true)
         })
         if !n.children.isEmpty || n.isFolder {
-            menu.addItem(ClosureMenuItem("Close with Children") { [weak o] in o?.close(node: n, subtree: true) })
+            menu.addItem(ClosureMenuItem("Close with Children") { [weak o] in o?.close([n], subtree: true, ask: true) })
         }
         if !n.isFolder { menu.addItem(ClosureMenuItem("Close Others") { [weak o] in o?.closeOthers(n) }) }
     }
@@ -681,7 +709,7 @@ final class TabOutlineView: NSOutlineView {
         guard event.buttonNumber == 2, row >= 0, let n = item(atRow: row) as? TabNode else {
             super.otherMouseDown(with: event); return
         }
-        MainActor.assumeIsolated { owner?.close(node: n, subtree: false) }
+        MainActor.assumeIsolated { owner?.close([n], subtree: false, ask: true) }
     }
 
     private var roundedRows: Bool { (sidebar?.style.smallRadius ?? 0) > 0 }
@@ -808,7 +836,7 @@ final class TabCell: NSTableCellView {
         close.action = { [weak self] in
             MainActor.assumeIsolated {
                 guard let self, let n = self.node, let o = self.sidebar?.owner else { return }
-                o.close(node: n, subtree: NSEvent.modifierFlags.contains(.option))
+                o.close([n], subtree: NSEvent.modifierFlags.contains(.option), ask: true)
             }
         }
         close.toolTip = "Close (⌥ closes children)"
@@ -953,7 +981,8 @@ final class WorkspaceStrip: NSView, NSViewToolTipOwner {
             if let i = index(at: convert(event.locationInWindow, from: nil)), i < workspaces.count {
                 let w = workspaces[i]
                 menu.addItem(ClosureMenuItem("Switch to \(w.name)") { o.switchWorkspace(id: w.id) })
-                menu.addItem(ClosureMenuItem("Delete \(w.name)", enabled: workspaces.count > 1) { o.deleteWorkspace(w.id) })
+                menu.addItem(ClosureMenuItem("Rename \(w.name)…") { o.renameWorkspace(w.id) })
+                menu.addItem(ClosureMenuItem("Delete \(w.name)…", enabled: workspaces.count > 1) { o.confirmDeleteWorkspace(w.id) })
                 menu.addItem(.separator())
             }
             menu.addItem(ClosureMenuItem("New Space") { o.newWorkspace() })
@@ -1015,7 +1044,7 @@ final class WorkspaceStrip: NSView, NSViewToolTipOwner {
     override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
         defer { dropIndex = nil; needsDisplay = true }
         return MainActor.assumeIsolated {
-            guard let i = dropIndex, let nodes = owner.sidebar?.draggedNodes(sender), !nodes.isEmpty else { return false }
+            guard let i = dropIndex, let nodes = owner.sidebar?.adoptDragged(sender), !nodes.isEmpty else { return false }
             let id = workspaces[i].id
             for n in nodes { owner.move(n, toWorkspace: id) }
             return true
@@ -1134,7 +1163,7 @@ final class PinnedRows: NSView, NSViewToolTipOwner {
     override func otherMouseDown(with event: NSEvent) {
         MainActor.assumeIsolated {
             guard event.buttonNumber == 2, let n = node(at: convert(event.locationInWindow, from: nil)) else { return }
-            owner.close(node: n, subtree: false)
+            owner.close([n], subtree: false, ask: true)
         }
     }
 
@@ -1204,7 +1233,7 @@ final class PinnedRows: NSView, NSViewToolTipOwner {
 
     override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
         MainActor.assumeIsolated {
-            guard let nodes = owner.sidebar?.draggedNodes(sender) else { return false }
+            guard let nodes = owner.sidebar?.adoptDragged(sender) else { return false }
             for n in nodes where !n.isFolder { owner.tree.pin(n) }
             owner.sidebar?.reload()
             owner.browser.markSessionDirty()

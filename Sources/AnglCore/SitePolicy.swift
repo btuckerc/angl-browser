@@ -17,10 +17,17 @@ public struct SiteOverrides: Codable, Equatable, Sendable {
     public var hardening: Hardening?
     /// Link schemes that open other apps (zoommtg, slack…): true = open without asking, false = never.
     public var apps: [String: Bool]?
+    /// Elements hidden with Hide Element, as CSS selectors.
+    public var hidden: [String]?
 
     public init() {}
 
     public var isEmpty: Bool { self == SiteOverrides() }
+
+    /// A selector the element picker makes: nothing that could close the rule it goes in.
+    public static func canHide(_ selector: String) -> Bool {
+        selector.count <= 1000 && selector.wholeMatch(of: /[A-Za-z0-9_\-#.:()>* ]+/) != nil
+    }
 }
 
 /// The resolved settings for one page load.
@@ -35,6 +42,8 @@ public struct SitePolicy: Equatable, Sendable {
     public var camera: Bool?
     public var microphone: Bool?
     public var hardening: Hardening
+    /// Every host's in the chain: a parent domain's hidden elements stay hidden below it.
+    public var hidden: [String] = []
 }
 
 public struct SiteStore: Codable, Equatable, Sendable {
@@ -75,7 +84,8 @@ public struct SiteStore: Codable, Equatable, Sendable {
             volumeDB: pick(\.volumeDB) ?? 0,
             camera: pick(\.camera),
             microphone: pick(\.microphone),
-            hardening: pick(\.hardening) ?? defaults.hardening
+            hardening: pick(\.hardening) ?? defaults.hardening,
+            hidden: chain.flatMap { $0.hidden ?? [] }.filter(SiteOverrides.canHide)
         )
     }
 

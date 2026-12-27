@@ -55,6 +55,18 @@
   searches for the selected text.
 - **Copying**: ⇧⌘C copies the address without tracking parameters, ⌥⇧⌘C as a Markdown link.
 - **Open File…** (⌘O) opens pages, PDFs, images, text and media from disk.
+- **Drag** tabs and folders from one window's sidebar to another's: they arrive running. On a Space's square they
+  move there; among the pins they become pinned.
+- **Folders** open and close with a click; double-click renames one.
+- **Unsaved work**: a page that asks before leaving is asked however you close its tab. Closing it again closes a
+  page that has hung. A tab you have written in (a longer text field) isn't unloaded or archived for being idle.
+- **Pages in the background** can't take over the window: their dialogs, sign-ins and permission questions wait until
+  you open the tab, and a toast says which tab has one. From its second dialog on, a page can be told to stop.
+- **Recently Closed** in the History menu lists the last tabs and windows. Clearing history clears them for the same
+  time too. The Dock icon brings back the last window you closed.
+- **Import** (File › Import From, or angl › About): Arc's Spaces with their pins, folders and tabs, unloaded, and its
+  favourites as bookmarks. Bookmarks from Safari, Chrome or an HTML file, and Chrome's history with its dates.
+  Importing again adds only what is new.
 - **Jump to Heading** (⇧⌘F) lets you search the first 500 visible headings in the main
   document. Press Return to scroll there. angl reads the headings only when you ask.
 - **Reader** (⌥⌘R) shows a page's article alone, in angl's colours and font, with its tables, code and
@@ -95,9 +107,16 @@
 
 ## Site controls and media
 
-- **Site controls** (⇧⌘I or the sliders in the address pill): JavaScript (⇧⌘J), blocker, remote fonts,
+- **Site controls** (⇧⌘I or the sliders in the address pill): JavaScript (⇧⌘J), blocker, web fonts,
   square corners (⇧⌘U), dark mode (⇧⌘D, off/auto/force), hardening, volume −30…0 dB,
   mute (⇧⌘M, the whole page including WebAudio), zoom.
+- **Hide Element…** (⇧⌘H): click what you don't want to see; it stays hidden on that site. Esc stops. *Show Hidden
+  Elements* (View › This Site, or the site panel) brings everything back.
+- **Mini player**: sound playing in a tab out of view shows its title, artist and controls at the foot of the
+  sidebar; the title goes to the tab. Settings › Pages & media › Media turns it off.
+- **Save Full Page as Image** (File menu, ⌘K) captures the page from top to bottom into the downloads folder and the
+  clipboard, up to 16,000 pixels.
+- **Peek from pinned tabs** (Settings › Tabs & Spaces, off) opens links to other sites over the pinned page.
 - **Night audio** (Settings › Pages & media › Media, off): compresses loud/quiet swings in Media Source
   video (YouTube, Twitch) with Web Audio's `DynamicsCompressorNode` at FrankerFaceZ's defaults
   (threshold −50 dB, knee 40, ratio 12, release 0.25 s). WebKit outputs silence when a page routes
@@ -131,6 +150,8 @@
 
 ## Privacy and passwords
 
+- **Clean links**: tracking parameters come off links you open or copy, with share codes on YouTube, Instagram,
+  X, Spotify and Reddit. Back, Forward and Reload keep the address as it was.
 - **Plain HTTP** pages on the internet show a struck-out lock in place of the site icon in the
   address pill. Local, private and Tailscale addresses, `.onion` and `.i2p` don't.
 - **Links to other apps** (`zoommtg:`, `slack:` …) ask once per site and kind of link; the site

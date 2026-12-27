@@ -187,6 +187,13 @@ public struct FilterListManifest: Codable, Sendable {
             for await (index, text) in group { if let text { downloaded.append((index, text)) } }
         }
         guard !downloaded.isEmpty else { throw BuildError.allListsFailed }
+        let failed = enabled.indices.filter { i in !downloaded.contains { $0.0 == i } }.map { enabled[$0].name }
+        // A build without one of its lists doesn't replace a complete one, until that is two weeks old: the list may be gone.
+        if !failed.isEmpty, let current = try? JSONFile.read(FilterListManifest.self, from: dir.appendingPathComponent("manifest.json")),
+           current.sources == enabled.map(\.url), current.failed?.isEmpty != false,
+           Date().timeIntervalSince(current.generated) < 14 * 86_400 {
+            throw BuildError.someListsFailed(failed)
+        }
         let conversionStart = Date()
         let output = FilterListConverter.convert(downloaded.sorted { $0.0 < $1.0 }.map(\.1))
         let conversionSeconds = Date().timeIntervalSince(conversionStart)
@@ -240,7 +247,7 @@ public struct FilterListManifest: Codable, Sendable {
             advancedRules: output.advancedRuleCount, conversionSeconds: conversionSeconds,
             advancedRulesFile: advancedRulesFile, advancedStorageFile: advancedStorageFile,
             advancedIndexFile: advancedIndexFile, sources: enabled.map(\.url),
-            failed: enabled.indices.filter { i in !downloaded.contains { $0.0 == i } }.map { enabled[$0].name }
+            failed: failed
         )
         try JSONFile.write(manifest, to: dir.appendingPathComponent("manifest.json"))
 
@@ -263,5 +270,13 @@ public struct FilterListManifest: Codable, Sendable {
         return manifest
     }
 
-    public enum BuildError: Error { case allListsFailed }
+    public enum BuildError: Error, CustomStringConvertible {
+        case allListsFailed, someListsFailed([String])
+        public var description: String {
+            switch self {
+            case .allListsFailed: "no list could be downloaded"
+            case .someListsFailed(let names): "couldn't download \(names.joined(separator: ", ")); keeping the lists from before"
+            }
+        }
+    }
 }

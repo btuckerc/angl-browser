@@ -72,10 +72,11 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
     var tree: TabTree { treeFor(workspaceID) }
     var findVisible: Bool { !findBar.isHidden }
 
-    init(browser: Browser, saved: SavedWindow?) {
+    /// `space`: where a window with nothing saved opens.
+    init(browser: Browser, saved: SavedWindow?, space: UUID? = nil) {
         self.browser = browser
         let cfg = browser.workspaces
-        workspaceID = saved.flatMap { s in cfg.workspace(s.activeWorkspace)?.id } ?? cfg.workspaces[0].id
+        workspaceID = (saved?.activeWorkspace ?? space).flatMap { cfg.workspace($0)?.id } ?? cfg.workspaces[0].id
         little = saved?.little ?? false
         sidebarHidden = saved?.sidebarHidden ?? (browser.theme.sidebar.mode == .hidden)
         sidebarWidth = Self.clampedSidebarWidth(CGFloat(saved?.sidebarWidth ?? browser.theme.metrics.sidebarWidth))
@@ -264,10 +265,10 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
     /// A tab opened from `parent` becomes its last child (window.open, Cmd-click, context menu).
     @discardableResult
     func openChild(of parent: Tab, url: URL?, configuration: WKWebViewConfiguration?, activate: Bool,
-                   containerID: UUID? = nil) -> Tab {
+                   containerID: UUID? = nil, inheritsContainer: Bool = true) -> Tab {
         // A peek has no row to put children under: opening one in front keeps it as a tab first.
         if activate, peek?.tab === parent { keepPeek() }
-        let node = TabNode.tab(url, containerID: containerID ?? parent.node.containerID)
+        let node = TabNode.tab(url, containerID: containerID ?? (inheritsContainer ? parent.node.containerID : nil))
         let parent = peek.map { $0.tab === parent ? tab($0.under) : parent } ?? parent
         let ws = workspaceID(of: parent.node) ?? workspaceID
         let t = treeFor(ws)
@@ -290,7 +291,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
     func openChild(of parent: Tab, url: URL, containerID: UUID) -> Tab {
         let ws = workspaceID(of: parent.node).flatMap { browser.workspaces.workspace($0) } ?? workspace
         return openChild(of: parent, url: url, configuration: nil, activate: false,
-                         containerID: containerID == ws.containerID ? nil : containerID)
+                         containerID: containerID == ws.containerID ? nil : containerID, inheritsContainer: false)
     }
 
     func activate(_ t: Tab) {
@@ -432,6 +433,9 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         let otherPane = holder.map { v in content.subviews.contains { $0 is AnglWebView && $0 !== active?.webView && v.isDescendant(of: $0) } } ?? false
         let free = window?.firstResponder === window || window?.firstResponder == nil || (blank.isHidden && blank.holdsKeyboard) || otherPane
         if free { if let wv = active?.webView { window?.makeFirstResponder(wv) } else { blank.takeKeyboard() } }
+        sidebar.player.update()
+        for t in tabs.values where t.isWaiting && isShown(t) { t.answerWaiting(true) }
+        if let t = peek?.tab, t.isWaiting { t.answerWaiting(true) }
         // An already loaded tab won't emit a new navigation event on activation.
         if !paletteMode { navBar.update() }
         updateWindowTitle()
@@ -440,7 +444,10 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
     /// Hidden on screen; VoiceOver, Mission Control and the Dock name the window after its page.
     private func updateWindowTitle() {
         let title = active.map { titleForTab($0.node, live: $0) } ?? "angl"
-        if window?.title != title { window?.title = title }
+        guard window?.title != title else { return }
+        window?.title = title
+        // AppKit puts the window buttons back in its own place when it lays the title out.
+        DispatchQueue.main.async { [weak self] in self?.root.needsLayout = true }
     }
 
     private func collapseSplit(containing ids: Set<UUID>, workspace ws: UUID) {
@@ -465,34 +472,59 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         else { blank.takeKeyboard() }
     }
 
-    func close(_ t: Tab, subtree: Bool) {
-        if peek?.tab === t { closePeek(); return }
-        guard let ws = workspaceID(of: t.node) else { return }
+    /// `remember` false: it never showed a page (it became a download, or another app or Space took it), so
+    /// there is nothing to reopen.
+    func close(_ t: Tab, subtree: Bool, remember: Bool = true) {
+        if peek?.tab === t { closePeek(remember: remember); return }
+        close([t.node], subtree: subtree, remember: remember)
+    }
+
+    /// Closes tabs and folders of one Space together, so that what is shown next is outside all of them and
+    /// nothing is loaded on the way. Without `subtree`, children stay and a folder only dissolves.
+    /// `ask`: pages with unsaved work ask first and close themselves if the answer is to leave.
+    func close(_ nodes: [TabNode], subtree: Bool, ask: Bool = false, remember: Bool = true, showing preferred: TabNode? = nil) {
+        guard let ws = nodes.lazy.compactMap({ self.workspaceID(of: $0) }).first else { return }
         let tr = treeFor(ws)
-        let closing = Set((subtree ? t.node.subtree : [t.node]).map(\.id))
+        var subtree = subtree
+        var tops = nodes.filter { n in workspaceID(of: n) == ws && !(subtree && nodes.contains { $0.isAncestor(of: n) }) }
+        var gone = subtree ? tops.flatMap(\.subtree) : tops
+        if ask {
+            let asking = gone.compactMap { n in tabs[n.id].flatMap { $0.mayCloseNow() ? nil : $0 } }
+            if let first = asking.first {
+                // A page out of view may be suspended: it has to be shown to answer.
+                if !isShown(first) { activate(first) }
+                gone.removeAll { n in asking.contains { $0.node === n } }
+                tops = gone
+                subtree = false
+            }
+        }
+        guard !gone.isEmpty else { return }
+        let closing = Set(gone.map(\.id))
         endPeek(over: closing)
-        let wasActive = t === active
+        let current = active.flatMap { closing.contains($0.node.id) ? $0 : nil }
         // Closing one split pane leaves the other pane as the active tab.
         let partner = splits[ws].flatMap { s in [s.first, s.second].first { !closing.contains($0) && closing.contains(s.first == $0 ? s.second : s.first) } }
-        let opener = t.opener.flatMap(tr.node).flatMap { closing.contains($0.id) ? nil : $0 }
-        let next = wasActive ? (partner.flatMap(tr.node) ?? opener ?? tr.successor(of: t.node, closingSubtree: subtree)) : nil
-        collapseSplit(containing: closing, workspace: ws)
-        t.captureState()
-        let parent = t.node.parent
-        let index = parent?.children.firstIndex { $0 === t.node } ?? 0
-        if t.url != nil {
-            var saved = SavedNode(t.node)
-            if !subtree { saved.children = nil }
-            let record = RecoveryRecord(saved: saved, workspaceID: ws,
-                                        parentID: parent === tr.root ? nil : parent?.id,
-                                        index: index, reason: .closed)
-            try? browser.history?.addRecovery(record)
+        let next = current.flatMap { t in
+            partner.flatMap(tr.node) ?? preferred
+                ?? t.opener.flatMap(tr.node).flatMap { closing.contains($0.id) ? nil : $0 }
+                ?? tr.successor(of: t.node, closing: closing)
         }
-        let removed = subtree ? tr.removeSubtree(t.node) : tr.remove(t.node)
-        for n in removed { if let x = tabs.removeValue(forKey: n.id) { x.unload() } }
+        collapseSplit(containing: closing, workspace: ws)
+        for n in gone { tabs[n.id]?.captureState() }
+        for n in tops {
+            let parent = n.parent, pin = tr.pinned.firstIndex { $0 === n }
+            if remember, n.isFolder ? subtree && n.subtree.contains(where: { $0.url != nil }) : (subtree ? n.subtree : [n]).contains(where: { $0.url != nil }) {
+                var saved = SavedNode(n)
+                if !subtree { saved.children = nil }
+                try? browser.history?.addRecovery(RecoveryRecord(
+                    saved: saved, workspaceID: ws, parentID: parent === tr.root ? nil : parent?.id,
+                    index: pin ?? parent?.children.firstIndex { $0 === n } ?? 0, reason: .closed, pinned: pin == nil ? nil : true))
+            }
+            for x in subtree ? tr.removeSubtree(n) : tr.remove(n) { tabs.removeValue(forKey: x.id)?.unload() }
+        }
         // A small window is only there for its page (which may have turned into a download).
         if little, !hasPages { active = nil; window?.close(); return }
-        if wasActive {
+        if current != nil {
             if let next { activate(tab(next)) }
             else if paletteMode { active = nil; attachActive(); openAddressPalette(prefill: nil, newTab: true) }
             else { openTab(nil, activate: true); focusURLField() }
@@ -504,8 +536,10 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
     func closeActive(subtree: Bool) {
         if let a = active {
             // A page with unsaved work asks first; its answer comes back as webViewDidClose.
-            if !subtree, !a.mayCloseNow() { closingWithWindow = a; return }
-            close(a, subtree: subtree)
+            if peek != nil || !subtree {
+                if !a.mayCloseNow() { closingWithWindow = a; return }
+                close(a, subtree: false)
+            } else { close([a.node], subtree: true, ask: true) }
         }
         closeWindowIfDone()
     }
@@ -531,38 +565,6 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         }
     }
 
-    func close(node: TabNode, subtree: Bool) {
-        if node.isFolder {
-            if subtree {
-                let ids = Set(node.subtree.map(\.id))
-                endPeek(over: ids)
-                collapseSplit(containing: ids, workspace: workspaceID)
-            }
-            let tr = tree
-            let activeGone = active.map { a in subtree && node.isAncestor(of: a.node) } ?? false
-            let next = activeGone ? tr.successor(of: node, closingSubtree: true) : nil
-            // The folder and its tabs come back as one (⌘⇧T); a folder that only dissolves loses nothing.
-            if subtree, node.subtree.contains(where: { $0.url != nil }) {
-                for n in node.subtree { tabs[n.id]?.captureState() }
-                let parent = node.parent
-                try? browser.history?.addRecovery(RecoveryRecord(
-                    saved: SavedNode(node), workspaceID: workspaceID, parentID: parent === tr.root ? nil : parent?.id,
-                    index: parent?.children.firstIndex { $0 === node } ?? 0, reason: .closed))
-            }
-            for n in (subtree ? node.subtree : [node]) where !n.isFolder { tabs.removeValue(forKey: n.id)?.unload() }
-            subtree ? _ = tr.removeSubtree(node) : tr.ungroup(node)
-            if activeGone {
-                active = nil
-                if let next { activate(tab(next)) }
-                else if paletteMode { attachActive(); openAddressPalette(prefill: nil, newTab: true) }
-                else { openTab(nil, activate: true) }
-            }
-            browser.markSessionDirty()
-        } else {
-            close(tab(node), subtree: subtree)
-        }
-    }
-
     @discardableResult
     func restore(_ record: RecoveryRecord) -> Bool {
         let ws = browser.workspaces.workspace(record.workspaceID)?.id ?? workspaceID
@@ -573,7 +575,8 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         var saved = record.saved
         saved.resolveIDCollisions(used: &used)
         let parent = record.parentID.flatMap { tr.node($0) }.flatMap { tr.isPinned($0) ? nil : $0 }
-        let restored = saved.makeNode(into: tr, under: parent, at: record.index)
+        let restored = saved.makeNode(into: tr, under: parent, at: record.pinned == true ? nil : record.index)
+        if record.pinned == true { tr.pin(restored, at: record.index) }
         if let first = restored.subtree.first(where: { !$0.isFolder }) { activate(tab(first)) }
         sidebar.reload()
         browser.markSessionDirty()
@@ -584,14 +587,14 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
     /// Recovers with ⇧⌘T like any closed tab.
     func closeDuplicates() {
         let gone = tree.duplicates(keeping: splitMembers(in: workspaceID).union([shownNode?.id].compactMap { $0 }))
-        for n in gone { close(tab(n), subtree: false) }
+        close(gone, subtree: false)
         let undo = Commands.chord("tab.reopen").map { " (\($0.label) reopens)" } ?? ""
         toast(gone.isEmpty ? "no duplicate tabs in this Space" : "closed \(gone.count) duplicate tab\(gone.count == 1 ? "" : "s")\(undo)",
               color: { $0.secondary })
     }
 
     func closeOthers(_ keep: TabNode) {
-        for n in tree.allTabs where n !== keep && !tree.isPinned(n) { close(tab(n), subtree: false) }
+        close(tree.allTabs.filter { $0 !== keep && !tree.isPinned($0) }, subtree: false, ask: true, showing: keep)
     }
 
     /// Visible tabs in sidebar order (pinned, then tree).
@@ -753,6 +756,15 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         browser.markSessionDirty()
     }
 
+    /// Imported tabs for a Space, unloaded.
+    func add(_ imported: TabTree, to ws: UUID) {
+        let tr = treeFor(ws)
+        for n in imported.pinned { tr.pin(n) }
+        for n in imported.root.children { tr.insert(n) }
+        sidebar.reload()
+        browser.markSessionDirty()
+    }
+
     /// Changing a container means a new web view: data stores are fixed at creation.
     func move(_ t: Tab, toContainer id: UUID?) {
         if peek?.tab === t { keepPeek() }
@@ -843,11 +855,11 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
     }
 
     /// Back to the page underneath; ⇧⌘T brings the link back as a tab. `attach` false: another tab is about to show.
-    func closePeek(attach: Bool = true) {
+    func closePeek(attach: Bool = true, remember: Bool = true) {
         guard let view = peek else { return }
         let t = view.tab
         t.captureState()
-        if t.url != nil {
+        if remember, t.url != nil {
             try? browser.history?.addRecovery(RecoveryRecord(
                 saved: SavedNode(t.node), workspaceID: workspaceID, parentID: tree.isPinned(view.under) ? nil : view.under.id,
                 index: view.under.children.count, reason: .closed))
@@ -862,6 +874,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         if view.under.url != nil { active?.load() }
         attachActive()
         sidebar.updatePaletteHeader()
+        if little { littleBar.update() }
     }
 
     private func endPeek(over ids: Set<UUID>) {
@@ -877,9 +890,11 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
     // MARK: Between windows
 
     /// Hands a tab or folder to another window with its pages still running.
-    func move(_ node: TabNode, to other: BrowserWindowController) {
+    /// `space`: into this one rather than the Space it is in. Returns the node as it is there, nil when it couldn't move.
+    @discardableResult
+    func move(_ node: TabNode, to other: BrowserWindowController, space: UUID? = nil) -> TabNode? {
         // A sheet (a page's question, printing) belongs to this window and its page.
-        guard other !== self, window?.attachedSheet == nil, let ws = workspaceID(of: node) else { return }
+        guard other !== self, window?.attachedSheet == nil, let ws = workspaceID(of: node) else { return nil }
         if peek != nil { closePeek() }
         let moved = node.subtree.filter { !$0.isFolder }
         let ids = Set(moved.map(\.id))
@@ -889,8 +904,10 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         let wasActive = active.map { ids.contains($0.node.id) } ?? false
         let next = wasActive ? tr.successor(of: node, closingSubtree: true) : nil
         collapseSplit(containing: ids, workspace: ws)
+        let jars = moved.map { container(for: $0).id }
         if tr.isPinned(node) { tr.unpin(node) }
         tr.removeSubtree(node)
+        let home = other.treeFor(space ?? ws)
         let blank = other.active.flatMap { $0.url == nil && !$0.isLoaded ? $0 : nil }
         // A snapshot opened beside its original shares IDs: those copies start fresh in the other window.
         let clash = node.subtree.contains { other.holds($0.id) }
@@ -899,9 +916,9 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
             for n in moved { tabs.removeValue(forKey: n.id)?.unload() }
             var saved = SavedNode(node), used = other.usedIDs
             saved.resolveIDCollisions(used: &used)
-            placed = saved.makeNode(into: other.treeFor(ws), under: nil)
+            placed = saved.makeNode(into: home, under: nil)
         } else {
-            other.treeFor(ws).insert(node)
+            home.insert(node)
             for n in moved {
                 guard let t = tabs.removeValue(forKey: n.id) else { continue }
                 dropQuestions(from: t)
@@ -909,6 +926,15 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
                 t.opener = nil
                 t.owner = other
                 other.tabs[n.id] = t
+            }
+            // Another Space can mean another container, which a running page can't change to.
+            for (n, jar) in zip(moved, jars) where other.container(for: n).id != jar {
+                n.interactionState = nil
+                guard let t = other.tabs[n.id], t.isLoaded else { continue }
+                let url = t.url
+                t.unload()
+                n.interactionState = nil
+                if let url { t.navigate(url) }
             }
         }
         if wasActive {
@@ -928,6 +954,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         else { sidebar.reload() }
         // Last: an empty Space here may have opened its address field.
         other.window?.makeKeyAndOrderFront(nil)
+        return placed
     }
 
     func moveToNewWindow(_ nodes: [TabNode]) {
@@ -1009,7 +1036,8 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
     func switchWorkspace(id: UUID, activating t: Tab? = nil) {
         if id == workspaceID, t == nil { return }
         closePeek(attach: false)
-        if let previous = active {
+        let previous = active
+        if let previous {
             previous.node.lastActive = Date()
             Passwords.shared.pageHidden(in: previous)
         }
@@ -1018,6 +1046,8 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         active = nil
         workspaceID = id
         showWorkspace(id, activating: t)
+        // `active` was empty in between, so `activate` didn't see which tab went out of view.
+        leavePictureInPicture(behind: previous)
     }
 
     private func showWorkspace(_ id: UUID, activating t: Tab? = nil) {
@@ -1048,6 +1078,44 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         cfg.workspaces.append(w)
         browser.setWorkspaces(cfg)
         switchWorkspace(id: w.id)
+    }
+
+    /// Its tabs move to the first Space that is left, in every window.
+    func confirmDeleteWorkspace(_ id: UUID) {
+        guard let window, let ws = browser.workspaces.workspace(id), browser.workspaces.workspaces.count > 1,
+              let home = browser.workspaces.workspaces.first(where: { $0.id != id }) else { return }
+        let count = browser.windows.reduce(0) { $0 + $1.treeFor(id).allTabs.count }
+        guard count > 0 else { deleteWorkspace(id); return }
+        let alert = NSAlert()
+        alert.messageText = "Delete the Space “\(ws.name)”?"
+        alert.informativeText = "Its \(count == 1 ? "tab moves" : "\(count) tabs move") to \(home.name)."
+        alert.addButton(withTitle: "Delete")
+        alert.addButton(withTitle: "Cancel")
+        alert.beginSheetModal(for: window) { [weak self] response in
+            MainActor.assumeIsolated { if response == .alertFirstButtonReturn { self?.deleteWorkspace(id) } }
+        }
+    }
+
+    func renameWorkspace(_ id: UUID) {
+        guard let window, let ws = browser.workspaces.workspace(id) else { return }
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 260, height: 22))
+        field.stringValue = ws.name
+        let alert = NSAlert()
+        alert.messageText = "Rename Space"
+        alert.accessoryView = field
+        alert.addButton(withTitle: "Rename")
+        alert.addButton(withTitle: "Cancel")
+        alert.window.initialFirstResponder = field
+        alert.beginSheetModal(for: window) { [weak self] response in
+            MainActor.assumeIsolated {
+                let name = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard response == .alertFirstButtonReturn, !name.isEmpty, let browser = self?.browser else { return }
+                var cfg = browser.workspaces
+                guard let i = cfg.workspaces.firstIndex(where: { $0.id == id }) else { return }
+                cfg.workspaces[i].name = name
+                browser.setWorkspaces(cfg)
+            }
+        }
     }
 
     func deleteWorkspace(_ id: UUID) {
@@ -1132,7 +1200,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         let node = TabNode.tab(url)
         treeFor(ws.id).insert(node)
         let nt = tab(node)
-        if fresh { close(t, subtree: false) }
+        if fresh { close(t, subtree: false, remember: false) }
         switchWorkspace(id: ws.id, activating: nt)
         toast("opened in \(ws.name)", color: { $0.workspaceColor(ws.color) })
     }
@@ -1144,6 +1212,19 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         if t === peek?.tab { peek?.update() }
         if t === active { navBar.update(); updateWindowTitle(); if little { littleBar.update() } }
         AgentShare.shared.changed(t)
+        if t === sidebar.player.tab { sidebar.player.update() }
+    }
+
+    /// Tabs with sound, the one looked at last first.
+    var playingTabs: [Tab] { tabs.values.filter { $0.isPlaying && !$0.muted }.sorted { $0.node.lastActive > $1.node.lastActive } }
+
+    /// A sound that starts out of view gets a player once it has lasted a moment; a chime doesn't.
+    func playbackChanged(_ t: Tab) {
+        if t === sidebar.player.tab || !t.isPlaying { sidebar.player.update(); return }
+        guard !isShown(t) else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self, weak t] in
+            if let self, let t, t.isPlaying { sidebar.player.update() }
+        }
     }
 
     func progressChanged(_ t: Tab) {
@@ -1166,7 +1247,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
     }
 
     func askPermission(for t: Tab, text: String) async -> (allow: Bool, remember: Bool) {
-        if t !== active { activate(t) }
+        guard await t.shown() else { return (false, false) }
         let i = await permissionBar.ask(text, buttons: ["Allow once", "Allow", "Block"], from: t, owner: self)
         return (i == 0 || i == 1, i > 0)
     }
@@ -1255,7 +1336,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         if n.square != p.square { bits.append("square \(n.square ? "on" : "off")") }
         if n.dark != p.dark { bits.append("dark \(n.dark.rawValue)") }
         if n.blocker != p.blocker { bits.append("blocker \(n.blocker ? "on" : "off")") }
-        if n.blockRemoteFonts != p.blockRemoteFonts { bits.append("remote fonts \(n.blockRemoteFonts ? "blocked" : "allowed")") }
+        if n.blockRemoteFonts != p.blockRemoteFonts { bits.append("web fonts \(n.blockRemoteFonts ? "blocked" : "allowed")") }
         if !bits.isEmpty { toast(bits.joined(separator: " · "), color: { $0.secondary }) }
         if reload { t.reload(fromOrigin: false) } else { t.invalidatePolicy() }
         navBar.update()
@@ -1386,11 +1467,24 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
     }
 
     func copyCleanURL() {
-        guard let url = active?.url else { return }
-        let clean = CleanURL.clean(url)
+        if let url = active?.url { copyLinks([url]) }
+    }
+
+    /// macOS's share menu, for the page without its tracking codes.
+    func sharePage() {
+        guard let url = active?.url, let view = window?.contentView else { return }
+        let picker = NSSharingServicePicker(items: [CleanURL.clean(url)])
+        let button = window.map { view.convert($0.convertFromScreen(siteButtonRectOnScreen), from: nil) } ?? .zero
+        picker.show(relativeTo: button.isEmpty ? NSRect(x: view.bounds.midX, y: view.bounds.minY, width: 1, height: 1) : button, of: view, preferredEdge: .maxY)
+    }
+
+    /// Without tracking codes, one to a line.
+    func copyLinks(_ urls: [URL]) {
+        let clean = urls.map(CleanURL.clean)
+        guard !clean.isEmpty else { return }
         NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(clean.absoluteString, forType: .string)
-        toast("copied \(Omnibox.display(clean))", color: { $0.secondary })
+        NSPasteboard.general.setString(clean.map(\.absoluteString).joined(separator: "\n"), forType: .string)
+        toast(clean.count == 1 ? "copied \(Omnibox.display(clean[0]))" : "copied \(clean.count) links", color: { $0.secondary })
     }
 
     func handoffActive(engine: Engine?) {
@@ -1455,6 +1549,8 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         peekTimer = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self, self.peeking != show else { return }
+                // Still in use: a name being typed, a menu just closed, or a pointer that only slipped over the edge.
+                if !show, self.sidebar.isInUse { self.schedulePeek(false); return }
                 self.peeking = show
                 // Reduce Motion: the sidebar appears and goes without sliding.
                 guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { self.root.layoutPanes(animated: false); return }
@@ -1722,6 +1818,7 @@ extension BrowserWindowController {
         endPageFullscreen(of: nil, tellPage: false)
         sitePanel?.close()
         navBar.closeSuggestions()
+        closePeek(attach: false)
         browser.windowClosed(saved())
         for (_, t) in tabs { t.unload() }
         tabs.removeAll()
@@ -1730,6 +1827,18 @@ extension BrowserWindowController {
         // AppKit lays out a closing window, and its views run queued work, after this returns; they all
         // reach back here unowned. Outlive that, then take the views out so nothing calls again.
         DispatchQueue.main.asyncAfter(deadline: .now() + 1) { self.window?.contentView = nil }
+    }
+}
+
+extension NSWindow {
+    /// A press on angl's own title bar: drags, and a double-click does what System Settings says.
+    func titleBarClicked(_ event: NSEvent) {
+        guard event.clickCount == 2 else { performDrag(with: event); return }
+        switch UserDefaults.standard.string(forKey: "AppleActionOnDoubleClick") {
+        case "Minimize": performMiniaturize(nil)
+        case "None": break
+        default: performZoom(nil)
+        }
     }
 }
 

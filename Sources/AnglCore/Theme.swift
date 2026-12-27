@@ -13,12 +13,10 @@ public struct Theme: Codable, Equatable, Sendable {
     public var metrics = Metrics()
     public var sidebar = Sidebar()
     public var window = Window()
-    public var glyphs: Glyphs = .sf
 
     public init() {}
 
     public enum Appearance: String, Codable, Sendable { case dark, light, system }
-    public enum Glyphs: String, Codable, Sendable { case sf, nerd }
 
     public struct Fonts: Codable, Equatable, Sendable {
         /// "system" = SF Pro; anything else is a font family name.
@@ -145,7 +143,6 @@ public struct Theme: Codable, Equatable, Sendable {
     public struct Sidebar: Codable, Equatable, Sendable {
         public enum Mode: String, Codable, Sendable { case pinned, hidden }
         public enum Edge: String, Codable, Sendable { case top, bottom, hidden }
-        public var position = "left"
         public var mode: Mode = .pinned
         /// Where the Space selector sits in the sidebar.
         public var spaces: Edge = .top
@@ -158,7 +155,6 @@ public struct Theme: Codable, Equatable, Sendable {
         public init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
             let d = Sidebar()
-            position = try c.decodeIfPresent(String.self, forKey: .position) ?? d.position
             mode = (try? c.decode(Mode.self, forKey: .mode)) ?? d.mode
             spaces = (try? c.decode(Edge.self, forKey: .spaces)) ?? d.spaces
             peekWidth = max(0, min(40, try c.decodeIfPresent(Double.self, forKey: .peekWidth) ?? d.peekWidth))

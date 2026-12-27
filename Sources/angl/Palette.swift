@@ -616,8 +616,6 @@ final class SidebarPaletteHeader: FlatView, NSGestureRecognizerDelegate {
         clipsToBounds = true
         for v in [back, forward, reload, hide, pill] { addSubview(v) }
         pill.addSubview(identity); pill.addSubview(url); pill.addSubview(site)
-        back.toolTip = "Back (⌘[)"; forward.toolTip = "Forward (⌘])"; reload.toolTip = "Reload (⌘R)"
-        site.toolTip = "Site settings (⇧⌘I)"
         BrowserWindowController.wire(back: back, forward: forward) { [weak self] in self?.owner }
         reload.action = { [weak self] in guard let t = self?.owner?.active else { return }; if t.isLoading { t.webView?.stopLoading() } else { t.reload(fromOrigin: false) } }
         hide.action = { [weak self] in self?.owner?.toggleSidebar() }
@@ -640,6 +638,8 @@ final class SidebarPaletteHeader: FlatView, NSGestureRecognizerDelegate {
         for b in [back, forward, reload, hide, site] {
             b.tint = o.style.secondary; b.hoverFill = o.style.rowHover; b.cornerRadius = o.style.smallRadius
         }
+        back.toolTip = Commands.tip("Back", "nav.back"); forward.toolTip = Commands.tip("Forward", "nav.forward")
+        site.toolTip = Commands.tip("Site settings", "site.panel")
         let sidebarKey = Commands.sidebarShortcutLabel
         let keySuffix = sidebarKey.isEmpty ? "" : " (\(sidebarKey))"
         hide.image = o.style.symbol("sidebar.left")
@@ -648,7 +648,7 @@ final class SidebarPaletteHeader: FlatView, NSGestureRecognizerDelegate {
         forward.isEnabled = o.active?.webView?.canGoForward ?? false
         back.image = o.style.symbol("chevron.left"); forward.image = o.style.symbol("chevron.right")
         reload.image = o.style.symbol(o.active?.isLoading == true ? "xmark" : "arrow.clockwise")
-        reload.toolTip = o.active?.isLoading == true ? "Stop (⌘.)" : "Reload (⌘R)"
+        reload.toolTip = o.active?.isLoading == true ? Commands.tip("Stop", "nav.stop") : Commands.tip("Reload", "nav.reload")
         reload.isEnabled = o.active != nil
         pill.fill = o.style.glass ? o.style.primary.withAlphaComponent(0.085) : o.style.raised
         pill.borderColor = o.style.glass ? nil : o.style.border
@@ -657,10 +657,16 @@ final class SidebarPaletteHeader: FlatView, NSGestureRecognizerDelegate {
         identity.update(o.active, style: o.style)
         site.hoverFill = o.style.primary.withAlphaComponent(0.12)
         site.image = o.style.symbol("slider.horizontal.3", size: o.style.glyph - 3)
-        let text = o.active?.url.map(Omnibox.display) ?? ""
+        var text = o.active?.url.map(Omnibox.display) ?? ""
         // One line, cut with an ellipsis: without the paragraph style the label word-wraps at "/" and the
         // second line is clipped away ("angl://downloads" showed as "angl://").
         let para = NSMutableParagraphStyle(); para.lineBreakMode = .byTruncatingTail
+        // A host too long for the pill shows its end, which is the part that says whose site it is.
+        if let host = o.active?.url?.host(), text.hasPrefix(host), url.frame.width > 0,
+           (host as NSString).size(withAttributes: [.font: o.style.ui]).width > url.frame.width - 4 {
+            text = host
+            para.lineBreakMode = .byTruncatingHead
+        }
         let a = NSMutableAttributedString(string: text, attributes: [.font:o.style.ui,.foregroundColor:o.style.secondary,.paragraphStyle:para])
         if let host = o.active?.url?.host(), let range = text.range(of: host) { a.addAttribute(.foregroundColor, value:o.style.primary, range:NSRange(range,in:text)) }
         if url.attributedStringValue != a { url.attributedStringValue = a; needsLayout = true }
@@ -697,7 +703,7 @@ final class SidebarPaletteHeader: FlatView, NSGestureRecognizerDelegate {
         let textX = identity.frame.maxX + 6
         url.frame = NSRect(x: textX, y: (28 - fh) / 2, width: max(0, site.frame.minX - textX - 3), height: fh)
     }
-    override func mouseDown(with event: NSEvent) { if event.clickCount == 2 { window?.performZoom(nil) } else { window?.performDrag(with: event) } }
+    override func mouseDown(with event: NSEvent) { window?.titleBarClicked(event) }
     @objc private func openPalette() { owner?.openAddressPalette(prefill: owner?.active?.url?.absoluteString, newTab: false) }
 }
 

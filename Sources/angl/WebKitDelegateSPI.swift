@@ -32,8 +32,7 @@ extension Tab {
     func webView(_ webView: WKWebView, runBeforeUnloadConfirmPanelWithMessage message: String,
                  initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (Bool) -> Void) {
         Task {
-            let r = await panel("Changes you made may not be saved.", title: "Leave this page?", buttons: ["Leave", "Stay"])
-            completionHandler(r == .alertFirstButtonReturn)
+            completionHandler(await mayLeavePage())
         }
     }
 

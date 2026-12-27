@@ -48,10 +48,6 @@ final class NavBar: FlatView, NSTextFieldDelegate {
         }
         newTabButton.action = { [weak owner] in owner?.newTab() }
         siteButton.action = { [weak owner] in owner?.showSitePanel() }
-        backButton.toolTip = "Back (⌘[)"
-        forwardButton.toolTip = "Forward (⌘])"
-        newTabButton.toolTip = "New tab (⌘T)"
-        siteButton.toolTip = "Site settings (⇧⌘I)"
 
         field.isBordered = false
         field.drawsBackground = false
@@ -80,6 +76,10 @@ final class NavBar: FlatView, NSTextFieldDelegate {
             b.hoverFill = s.raised
             b.cornerRadius = s.smallRadius
         }
+        backButton.toolTip = Commands.tip("Back", "nav.back")
+        forwardButton.toolTip = Commands.tip("Forward", "nav.forward")
+        newTabButton.toolTip = Commands.tip("New tab", "tab.new")
+        siteButton.toolTip = Commands.tip("Site settings", "site.panel")
         let sidebarKey = Commands.sidebarShortcutLabel
         sidebarButton.toolTip = "Toggle sidebar" + (sidebarKey.isEmpty ? "" : " (\(sidebarKey))")
         siteButton.image = s.symbol("slider.horizontal.3", size: s.glyph - 3)
@@ -119,7 +119,7 @@ final class NavBar: FlatView, NSTextFieldDelegate {
     }
 
     override func mouseDown(with event: NSEvent) {
-        if event.clickCount == 2 { window?.performZoom(nil) } else { window?.performDrag(with: event) }
+        window?.titleBarClicked(event)
     }
 
     var siteButtonRectOnScreen: NSRect {
@@ -141,7 +141,7 @@ final class NavBar: FlatView, NSTextFieldDelegate {
         backButton.isEnabled = t?.webView?.canGoBack ?? false
         forwardButton.isEnabled = t?.webView?.canGoForward ?? false
         reloadButton.image = s.symbol(t?.isLoading == true ? "xmark" : "arrow.clockwise")
-        reloadButton.toolTip = t?.isLoading == true ? "Stop (⌘.)" : "Reload (⌘R)"
+        reloadButton.toolTip = t?.isLoading == true ? Commands.tip("Stop", "nav.stop") : Commands.tip("Reload", "nav.reload")
         reloadButton.isEnabled = t != nil
         identity.update(t, style: s)
         let web = t?.url?.scheme == "http" || t?.url?.scheme == "https"
@@ -374,15 +374,18 @@ enum Suggestions {
             return Commands.palette(q, window: w).map { e in
                 Suggestion(kind: .command, title: e.title, detail: e.detail, hint: e.hint) { [weak w] _ in if let w { e.run(w) } }
             }
-        case .filter(.tabs, let q):
-            return tabMatches(q, w).map { tab($0, $1, w) }
-        case .filter(.history, let q):
-            return (b.history?.query(q, limit: filterLimit, offset: 0) ?? []).map { history($0, w, warm: !q.isEmpty) }
-        case .filter(.bookmarks, let q):
-            return b.bookmarks.search(q, limit: filterLimit).compactMap { bookmark($0, w, warm: !q.isEmpty) }
         case .filter(let scope, let q):
-            let reason: RecoveryReason = scope == .closed ? .closed : .archived
-            return (b.history?.recovery(reason: reason, text: q, limit: filterLimit) ?? []).map { recovery($0, reason, w) }
+            let rows: [Suggestion] = switch scope {
+            case .tabs: tabMatches(q, w).map { tab($0, $1, w) }
+            case .history: (b.history?.query(q, limit: filterLimit, offset: 0) ?? []).map { history($0, w, warm: !q.isEmpty) }
+            case .bookmarks: b.bookmarks.search(q, limit: filterLimit).compactMap { bookmark($0, w, warm: !q.isEmpty) }
+            case .closed: (b.history?.recovery(reason: .closed, text: q, limit: filterLimit) ?? []).map { recovery($0, .closed, w) }
+            case .archive: (b.history?.recovery(reason: .archived, text: q, limit: filterLimit) ?? []).map { recovery($0, .archived, w) }
+            }
+            // “t shirt” may be a search after all.
+            let typed = text.trimmingCharacters(in: .whitespaces)
+            guard !q.isEmpty, let url = Settings.searchURL(template: b.settings.search.engine, query: typed) else { return rows }
+            return rows + [Suggestion(kind: .search, title: typed, detail: url.host() ?? "", hint: "", preconnect: url) { [weak w] d in w?.go(url, disposition: d) }]
         case .navigate(let url):
             let typed = text.trimmingCharacters(in: .whitespaces)
             let isAddress = Omnibox.urlIfAddress(typed) != nil

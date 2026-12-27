@@ -48,7 +48,10 @@ enum PageCommands {
         case "history.clear":
             let range: [String: TimeInterval] = ["hour": 3600, "day": 86400, "week": 604_800]
             let r = args["range"] as? String ?? "all"
-            b.history?.clear(since: range[r].map { Date().addingTimeInterval(-$0) })
+            let since = range[r].map { Date().addingTimeInterval(-$0) }
+            b.history?.clear(since: since)
+            b.history?.clearClosed(since: since)
+            b.forgetClosedWindows(since: since)
             if range[r] == nil {
                 Tab.forgetFavicons()
                 b.post(.anglTabAppearance)

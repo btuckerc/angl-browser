@@ -634,8 +634,12 @@ final class ContentBlocker {
         Browser.shared.windows.forEach { $0.refreshContentPolicies() }
     }
 
+    private var lastAttempt = Date.distantPast
+
     func updateIfStale(settings: Settings) {
         guard !busy, settings.blocking.updateEveryDays > 0, settings.blocking.lists.contains(where: \.enabled) else { return }
+        // Offline, or a list's server is down: not again every minute.
+        guard Date().timeIntervalSince(lastAttempt) > 3600 else { return }
         let age = Date().timeIntervalSince(manifest?.generated ?? .distantPast)
         if age > settings.blocking.updateEveryDays * 86400 { update(settings: settings) }
     }
@@ -645,6 +649,7 @@ final class ContentBlocker {
         let lists = settings.blocking.lists
         guard lists.contains(where: \.enabled) else { Task { await compile() }; return }
         isUpdating = true
+        lastAttempt = Date()
         error = nil
         Browser.shared.post(.anglBlocking)
         let dir = paths.listsDir
@@ -783,6 +788,7 @@ final class InjectedScripts {
         if policy.square { add(InjectedScripts.squareScript, .atDocumentStart, mainOnly: false) }
         let css = userCSS(for: url)
         if !css.isEmpty { add(InjectedScripts.styleScript(id: "angl-user", css: css), .atDocumentStart, mainOnly: false) }
+        if !policy.hidden.isEmpty { add(InjectedScripts.hiddenScript(policy.hidden), .atDocumentStart, mainOnly: true) }
         if policy.dark != .off {
             let dark = source("darkreader.js") + "\n" + source("dark.js").replacingOccurrences(of: "__ANGL_DARK_MODE__", with: policy.dark.rawValue)
             add(dark, policy.dark == .force ? .atDocumentStart : .atDocumentEnd, mainOnly: true)
@@ -805,6 +811,11 @@ final class InjectedScripts {
         advanced(advancedEntries) { src, time, mainOnly, world in add(src, time, mainOnly: mainOnly, world: world) }
         if Passwords.shared.enabled { add(source("passwords.js"), .atDocumentStart, mainOnly: false, world: Passwords.world) }
         return out
+    }
+
+    /// Hide Element's choices; an empty list shows everything again.
+    static func hiddenScript(_ selectors: [String]) -> String {
+        styleScript(id: "angl-hidden", css: selectors.map { "\($0) { display: none !important; }" }.joined(separator: "\n"))
     }
 
     static func isYouTube(_ url: URL?) -> Bool {

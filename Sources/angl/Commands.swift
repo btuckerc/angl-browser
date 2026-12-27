@@ -108,8 +108,12 @@ enum Commands {
         if radius > 0 { lastRoundedRadius = radius }
     }
 
-    static func loadOverrides(_ paths: Paths) {
-        overrides = (try? JSONFile.read([String: String].self, from: paths.keysFile)) ?? [:]
+    /// A keys.json with a mistake in it leaves the shortcuts as they were. Returns what is wrong.
+    static func loadOverrides(_ paths: Paths) -> String? {
+        do {
+            overrides = try JSONFile.read([String: String].self, from: paths.keysFile) ?? [:]
+            return nil
+        } catch { return "keys.json: \(error.localizedDescription)" }
     }
 
     private static func rebuildClaimedOverrides() {
@@ -134,6 +138,11 @@ enum Commands {
         return labels.joined(separator: " / ")
     }
 
+    /// A tooltip with the shortcut the command has now.
+    static func tip(_ text: String, _ id: String) -> String {
+        chord(id).map { "\(text) (\($0.label))" } ?? text
+    }
+
     static func command(_ id: String) -> Command? { all.first { $0.id == id } }
 
     static func chord(_ id: String) -> Chord? { command(id).flatMap { Chord($0.chord) } }
@@ -141,6 +150,7 @@ enum Commands {
     static let all: [Command] = {
         var c: [Command] = [
             Command("app.about", "About angl", .app, needsWindow: false) { w in open(w, InternalPages.url("about")) },
+            Command("app.shortcuts", "Keyboard Shortcuts", .none, needsWindow: false) { w in open(w, InternalPages.url("about", fragment: "keys")) },
             Command("app.settings", "Settings…", .app, "cmd+,", needsWindow: false) { w in open(w, InternalPages.url("settings")) },
 
             Command("tab.new", "New Tab", .file, "cmd+t", needsWindow: false) { w in
@@ -171,8 +181,11 @@ enum Commands {
             },
             Command("bookmark.add", "Bookmark Page", .file, "cmd+d") { $0?.bookmarkActive() },
             Command("page.print", "Print…", .file, "cmd+p") { $0?.printActive() },
+            Command("page.image", "Save Full Page as Image", .file) { $0?.savePageImage() },
+            Command("page.share", "Share…", .file) { $0?.sharePage() },
             Command("import.safari", "Import Safari Bookmarks", .file, needsWindow: false) { w in runImport("safari", w) },
             Command("import.chrome", "Import Chrome Bookmarks and History", .file, needsWindow: false) { w in runImport("chrome", w) },
+            Command("import.arc", "Import Spaces and Tabs from Arc", .file, needsWindow: false) { w in runImport("arc", w) },
             Command("import.html", "Import Bookmarks File…", .file, needsWindow: false) { w in runImport("html", w) },
             Command("import.search", "Import Tabs from Search", .file, needsWindow: false) { w in runImport("search", w) },
 
@@ -228,9 +241,11 @@ enum Commands {
                 w?.changeSite { p, o in o.square = !p.square }
             },
             Command("site.blocker", "Toggle Blocker for Site", .view) { w in w?.changeSite { p, o in o.blocker = !p.blocker } },
-            Command("site.fonts", "Toggle Remote Fonts for Site", .view) { w in
+            Command("site.fonts", "Toggle Web Fonts for Site", .view) { w in
                 w?.changeSite { p, o in o.blockRemoteFonts = !p.blockRemoteFonts }
             },
+            Command("site.hide", "Hide Element…", .view, "cmd+shift+h") { $0?.hideElement() },
+            Command("site.showHidden", "Show Hidden Elements", .view) { $0?.showHiddenElements() },
             Command("dev.inspector", "Web Inspector", .view, "cmd+opt+i") { $0?.active?.showInspector() },
 
             Command("nav.back", "Back", .history, "cmd+[") { $0?.active?.webView?.goBack() },
@@ -301,7 +316,7 @@ enum Commands {
         Task { @MainActor in
             do {
                 let (n, folder) = try await Importing.run(source, window: w)
-                w?.toast("imported \(n) into \(folder)", color: { $0.ok })
+                if !folder.isEmpty { w?.toast("imported \(n) into \(folder)", color: { $0.ok }) }
             } catch {
                 w?.toast((error as? PageCommands.Failure)?.message ?? error.localizedDescription, color: { $0.danger })
             }
@@ -336,7 +351,7 @@ enum Commands {
         onOff("js", "JavaScript") { on, o in o.javascript = on }
         onOff("square", "Square website corners") { on, o in o.square = on }
         onOff("blocker", "Blocker") { on, o in o.blocker = on }
-        onOff("fonts", "Remote fonts") { on, o in o.blockRemoteFonts = !on }
+        onOff("fonts", "Web fonts") { on, o in o.blockRemoteFonts = !on }
         if !verb.isEmpty, "dark".hasPrefix(verb) || verb == "dark" {
             for m in DarkMode.allCases where arg.isEmpty || m.rawValue.hasPrefix(arg) {
                 out.append(Entry(title: "Dark \(m.rawValue)", detail: "this site", hint: "") { w in
@@ -388,9 +403,9 @@ enum Commands {
         var commands: [(rank: Int, entry: Entry)] = out.map { (rank($0.title), $0) }
         var row: [String: Int] = [:]
         for c in all {
-            let hay = (c.title + " " + c.id.replacingOccurrences(of: ".", with: " ")).lowercased()
+            let hay = (c.title + " " + c.id.replacingOccurrences(of: ".", with: " ") + " " + (synonyms[c.id] ?? "")).lowercased()
             guard q.isEmpty || words.allSatisfy({ hay.contains($0) }) else { continue }
-            if c.needsWindow && window == nil { continue }
+            if !CommandRouter.isEnabled(c, in: window) { continue }
             if let i = row[c.title] {
                 commands[i].entry.hint = [commands[i].entry.hint, c.chordLabel].filter { !$0.isEmpty }.joined(separator: " ")
                 continue
@@ -415,10 +430,6 @@ enum Commands {
             main.addItem(item)
             return m
         }
-        func add(_ menu: Command.Menu, to m: NSMenu) {
-            for c in all where c.menu == menu { m.addItem(item(c)) }
-        }
-
         func systemItem(_ title: String, action: Selector, key: String, modifiers: NSEvent.ModifierFlags = [.command]) -> NSMenuItem {
             let claimed = !key.isEmpty && claimedOverrideChords.contains { $0.chord == Chord(key: key, modifiers: modifiers) }
             let item = NSMenuItem(title: title, action: action, keyEquivalent: claimed ? "" : key)
@@ -426,8 +437,35 @@ enum Commands {
             return item
         }
 
+        /// Lays out a menu: command ids, "-" for a separator, and named submenus. Commands of `menu` not named come last.
+        func lay(_ menu: Command.Menu, _ groups: [Group], in m: NSMenu) {
+            var placed: Set<String> = []
+            func put(_ groups: [Group], in m: NSMenu) {
+                for g in groups {
+                    switch g {
+                    case .ids(let ids):
+                        if m.items.last?.isSeparatorItem == false { m.addItem(.separator()) }
+                        for c in ids.compactMap(command) { placed.insert(c.id); m.addItem(item(c)) }
+                    case .sub(let title, let groups):
+                        let i = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+                        i.submenu = NSMenu(title: title)
+                        put(groups, in: i.submenu!)
+                        m.addItem(i)
+                    }
+                }
+            }
+            put(groups, in: m)
+            let rest = all.filter { $0.menu == menu && !placed.contains($0.id) }.map(\.id)
+            if !rest.isEmpty { put([.ids(rest)], in: m) }
+        }
+
         let app = submenu("angl")
-        add(.app, to: app)
+        lay(.app, [.ids(["app.about"]), .ids(["app.settings"])], in: app)
+        app.addItem(.separator())
+        let services = NSMenuItem(title: "Services", action: nil, keyEquivalent: "")
+        services.submenu = NSMenu(title: "Services")
+        NSApp.servicesMenu = services.submenu
+        app.addItem(services)
         app.addItem(.separator())
         app.addItem(systemItem("Hide angl", action: #selector(NSApplication.hide(_:)), key: "h"))
         app.addItem(systemItem("Hide Others", action: #selector(NSApplication.hideOtherApplications(_:)), key: "h", modifiers: [.command, .option]))
@@ -435,8 +473,13 @@ enum Commands {
         app.addItem(.separator())
         app.addItem(systemItem("Quit angl", action: #selector(NSApplication.terminate(_:)), key: "q"))
 
-        let file = submenu("File")
-        add(.file, to: file)
+        lay(.file, [
+            .ids(["tab.new", "window.new", "file.open", "nav.location", "palette"]),
+            .ids(["tab.close", "tab.closeSubtree", "window.close", "tab.reopen"]),
+            .ids(["bookmark.add", "snapshot.take", "page.image", "page.share"]),
+            .sub("Import From", [.ids(["import.safari", "import.chrome", "import.arc", "import.html", "import.search"])]),
+            .ids(["page.print"]),
+        ], in: submenu("File"))
 
         let edit = submenu("Edit")
         edit.addItem(systemItem("Undo", action: Selector(("undo:")), key: "z"))
@@ -447,17 +490,51 @@ enum Commands {
         edit.addItem(systemItem("Paste", action: #selector(NSText.paste(_:)), key: "v"))
         edit.addItem(systemItem("Paste and Match Style", action: #selector(NSTextView.pasteAsPlainText(_:)), key: "v", modifiers: [.command, .option, .shift]))
         edit.addItem(systemItem("Select All", action: #selector(NSText.selectAll(_:)), key: "a"))
+        lay(.edit, [
+            .ids(["find", "find.next", "find.prev", "find.selection", "page.headings"]),
+            .ids(["nav.copyURL", "nav.copyMarkdown", "page.copyMarkdown"]),
+            .ids(["passwords.fill", "passwords.login", "passwords.lock", "passwords.logout"]),
+        ], in: edit)
         edit.addItem(.separator())
-        add(.edit, to: edit)
+        for (title, items) in [
+            ("Spelling", [("Show Spelling and Grammar", #selector(NSText.showGuessPanel(_:))), ("Check Document Now", #selector(NSText.checkSpelling(_:))),
+                          ("Check Spelling While Typing", #selector(NSTextView.toggleContinuousSpellChecking(_:)))]),
+            ("Speech", [("Start Speaking", #selector(NSTextView.startSpeaking(_:))), ("Stop Speaking", #selector(NSTextView.stopSpeaking(_:)))]),
+        ] {
+            let i = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+            i.submenu = NSMenu(title: title)
+            for (name, action) in items { i.submenu?.addItem(NSMenuItem(title: name, action: action, keyEquivalent: "")) }
+            edit.addItem(i)
+        }
 
         let view = submenu("View")
-        add(.view, to: view)
+        lay(.view, [
+            .ids(["nav.reload", "nav.reloadOrigin", "nav.stop"]),
+            .ids(["view.zoomIn", "view.zoomOut", "view.zoomReset"]),
+            .ids(["view.sidebar", "view.sidebarAlt", "view.focus", "view.corners"]),
+            .ids(["page.reader"]),
+            .sub("This Site", [.ids(["site.js", "site.blocker", "site.fonts", "site.square", "site.dark"]),
+                               .ids(["site.hide", "site.showHidden"]), .ids(["site.panel"])]),
+            .ids(["dev.inspector"]),
+        ], in: view)
         view.addItem(.separator())
         view.addItem(systemItem("Enter Full Screen", action: #selector(NSWindow.toggleFullScreen(_:)), key: "f", modifiers: [.command, .control]))
 
-        add(.history, to: submenu("History"))
-        add(.tabs, to: submenu("Tabs"))
-        add(.workspaces, to: submenu("Spaces"))
+        let history = submenu("History")
+        lay(.history, [.ids(["nav.back", "nav.forward"]), .ids(["page.history", "page.downloads", "page.snapshots", "page.sites"])], in: history)
+        let closed = NSMenuItem(title: "Recently Closed", action: nil, keyEquivalent: "")
+        closed.submenu = NSMenu(title: "Recently Closed")
+        closed.submenu?.delegate = RecentlyClosedMenu.shared
+        history.insertItem(closed, at: 3)
+
+        lay(.tabs, [
+            .ids(["tab.next", "tab.prev", "tab.nextAlt", "tab.prevAlt", "tab.parent", "tab.child"]),
+            .ids(["tab.pin", "tab.mute", "tab.pip", "tab.duplicate", "tab.rename", "tab.moveWindow", "handoff.last"]),
+            .ids(["split.toggle", "split.left", "split.right"]),
+            .ids(["tab.closeDuplicates", "tab.unload"]),
+            .ids(["sidebar.focus"]),
+        ], in: submenu("Tabs"))
+        lay(.workspaces, [.ids(["ws.next", "ws.prev"]), .ids((1...9).map { "ws.\($0)" }), .ids(["ws.edit"])], in: submenu("Spaces"))
 
         let window = submenu("Window")
         window.addItem(systemItem("Minimize", action: #selector(NSWindow.performMiniaturize(_:)), key: "m"))
@@ -465,8 +542,32 @@ enum Commands {
         window.addItem(.separator())
         window.addItem(systemItem("Bring All to Front", action: #selector(NSApplication.arrangeInFront(_:)), key: ""))
         NSApp.windowsMenu = window
+        // macOS adds the field that finds menu items by name.
+        let help = submenu("Help")
+        if let c = command("app.shortcuts") { help.addItem(item(c)) }
+        NSApp.helpMenu = help
         return main
     }
+
+    private enum Group {
+        case ids([String])
+        case sub(String, [Group])
+    }
+
+    /// Second shortcuts for a command that already has a row, and tab numbers: they work without filling the menu.
+    private static func isKeyOnly(_ id: String) -> Bool {
+        ["view.sidebarAlt", "tab.nextAlt", "tab.prevAlt"].contains(id) || (id.hasPrefix("tab.") && id.dropFirst(4).allSatisfy(\.isNumber))
+    }
+
+    /// Other words people look for a command by.
+    private static let synonyms: [String: String] = [
+        "tab.unload": "memory sleep suspend discard", "site.hide": "zap block remove cosmetic", "page.image": "screenshot capture full page png",
+        "tab.pip": "video popout", "passwords.fill": "password autofill", "site.blocker": "ads adblock trackers", "view.corners": "radius square",
+        "page.snapshots": "backup session restore", "snapshot.take": "backup session save", "import.arc": "migrate", "import.chrome": "migrate",
+        "tab.closeDuplicates": "dedupe", "window.new": "open", "nav.reloadOrigin": "hard refresh cache", "nav.reload": "refresh",
+        "view.focus": "zen distraction", "dev.inspector": "devtools developer console", "handoff.last": "chrome safari firefox",
+        "split.toggle": "side by side", "page.reader": "article read", "app.settings": "preferences options",
+    ]
 
     private static func item(_ c: Command) -> NSMenuItem {
         let item = NSMenuItem(title: c.title, action: #selector(CommandRouter.runCommand(_:)), keyEquivalent: "")
@@ -476,6 +577,10 @@ enum Commands {
             item.keyEquivalent = chord.key
             item.keyEquivalentModifierMask = chord.modifiers
         }
+        if isKeyOnly(c.id) {
+            item.isHidden = true
+            item.allowsKeyEquivalentWhenHidden = true
+        }
         return item
     }
 }
@@ -484,21 +589,70 @@ enum Commands {
 @MainActor
 final class CommandRouter: NSObject, NSMenuItemValidation {
     static let shared = CommandRouter()
+    /// The window the last command ran in.
+    private weak var repeating: BrowserWindowController?
 
     @objc func runCommand(_ sender: NSMenuItem) {
         guard let id = sender.representedObject as? String, let c = Commands.command(id) else { return }
+        // ⌘W held down closes the tabs of this window, not the next window's too.
+        let window = Browser.shared.frontWindow
+        if NSApp.currentEvent?.type == .keyDown, NSApp.currentEvent?.isARepeat == true, id.hasSuffix(".close") || id.hasPrefix("tab.close"),
+           window !== repeating { return }
+        repeating = window
         c.run(Browser.shared.frontWindow)
     }
 
+    /// Also puts the current state into the item: what a toggle would do now, a tick, a Space's name.
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         guard let id = item.representedObject as? String, let c = Commands.command(id) else { return true }
         let w = Browser.shared?.frontWindow
-        if c.needsWindow && w == nil { return false }
+        describe(item, id, w)
+        return Self.isEnabled(c, in: w)
+    }
+
+    private func describe(_ item: NSMenuItem, _ id: String, _ w: BrowserWindowController?) {
+        guard let b = Browser.shared else { return }
+        if id.hasPrefix("ws."), let i = Int(id.dropFirst(3)) {
+            let all = b.workspaces.workspaces
+            item.isHidden = i > all.count
+            item.title = i <= all.count ? all[i - 1].name : "Space \(i)"
+            item.state = i <= all.count && all[i - 1].id == w?.workspaceID ? .on : .off
+            return
+        }
+        let page = w?.active?.url.flatMap { ["http", "https"].contains($0.scheme) ? b.policy(for: $0) : nil }
         switch id {
+        case _ where id.hasPrefix("import."): item.title = item.title.replacingOccurrences(of: "Import ", with: "")
+        case "file.open": item.title = w?.peek != nil ? "Open as Tab" : w?.little == true ? "Open in Main Window" : "Open File…"
+        case "tab.pin": item.title = w.flatMap { w in w.shownNode.map(w.tree.isPinned) } == true ? "Unpin Tab" : "Pin Tab"
+        case "tab.mute": item.title = w?.active?.muted == true ? "Unmute Tab" : "Mute Tab"
+        case "split.toggle": item.title = w?.isSplit == true ? "Exit Split View" : "Split View…"
+        case "view.sidebar": item.title = w?.sidebarHidden == true ? "Show Sidebar" : "Hide Sidebar"
+        case "view.focus": item.state = w?.focusMode == true ? .on : .off
+        case "view.corners": item.title = "Rounded Corners"; item.state = b.theme.radius > 0 ? .on : .off
+        case "site.js": item.title = "JavaScript"; item.state = page?.javascript == true ? .on : .off
+        case "site.blocker": item.title = "Blocker"; item.state = page?.blocker == true ? .on : .off
+        case "site.fonts": item.title = "Web Fonts"; item.state = page?.blockRemoteFonts == false ? .on : .off
+        case "site.square": item.title = "Square Website Corners"; item.state = page?.square == true ? .on : .off
+        case "site.dark": item.title = "Dark Mode" + (page.map { ": " + $0.dark.rawValue.capitalized } ?? "")
+        default: break
+        }
+    }
+
+    /// One rule for the menus and the palette.
+    static func isEnabled(_ c: Command, in w: BrowserWindowController?) -> Bool {
+        if c.needsWindow && w == nil { return false }
+        if c.id.hasPrefix("ws."), let i = Int(c.id.dropFirst(3)) { return i <= Browser.shared?.workspaces.workspaces.count ?? 0 }
+        switch c.id {
         case "nav.back": return w?.active?.webView?.canGoBack ?? false
         case "nav.forward": return w?.active?.webView?.canGoForward ?? false
+        case "nav.stop": return w?.active?.isLoading ?? false
         case "tab.reopen": return Browser.shared?.canReopen ?? false
-        case "find.next", "find.prev", "find.selection", "page.print", "page.headings": return w?.active?.webView != nil
+        case "find.next", "find.prev", "find.selection", "page.print", "page.headings", "page.image", "page.share",
+             "view.zoomIn", "view.zoomOut", "view.zoomReset", "dev.inspector": return w?.active?.webView != nil
+        case "nav.reload", "nav.reloadOrigin", "nav.copyURL", "nav.copyMarkdown", "bookmark.add", "tab.duplicate", "tab.moveWindow": return w?.active?.url != nil
+        case "site.js", "site.blocker", "site.fonts", "site.square", "site.dark", "site.panel", "site.hide":
+            return ["http", "https"].contains(w?.active?.url?.scheme)
+        case "site.showHidden": return w?.active?.url.map { Browser.shared?.policy(for: $0).hidden.isEmpty == false } ?? false
         case "page.reader", "page.copyMarkdown": return w?.readablePage != nil
         case "tab.share":
             let shared = w?.active.map(AgentShare.shared.isSharing) ?? false
@@ -508,5 +662,25 @@ final class CommandRouter: NSObject, NSMenuItemValidation {
         case "split.left", "split.right": return w?.isSplit ?? false
         default: return true
         }
+    }
+}
+
+/// History › Recently Closed: tabs and windows, newest first, looked up when the menu opens.
+@MainActor
+final class RecentlyClosedMenu: NSObject, NSMenuDelegate {
+    static let shared = RecentlyClosedMenu()
+
+    // Nothing here has a shortcut: key presses mustn't build the menu.
+    func menuHasKeyEquivalent(_ menu: NSMenu, for event: NSEvent, target: AutoreleasingUnsafeMutablePointer<AnyObject?>,
+                              action: UnsafeMutablePointer<Selector?>) -> Bool { false }
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        menu.removeAllItems()
+        for entry in Browser.shared.recentlyClosed(limit: 15) {
+            let item = ClosureMenuItem(String(entry.title.prefix(70))) { entry.reopen() }
+            item.image = Browser.shared.style.siteIcon(for: entry.url)
+            menu.addItem(item)
+        }
+        if menu.items.isEmpty { menu.addItem(ClosureMenuItem("Nothing Closed", enabled: false) {}) }
     }
 }
