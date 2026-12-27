@@ -38,7 +38,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         browser.start()
         let restored = browser.restoreSession()
         if !pendingURLs.isEmpty {
-            browser.open(urls: pendingURLs)
+            browser.open(urls: pendingURLs, external: true)
             pendingURLs = []
         } else if !restored {
             browser.newWindow()
@@ -69,7 +69,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func application(_ application: NSApplication, open urls: [URL]) {
         let handled = urls.filter { ["http", "https", "file"].contains($0.scheme ?? "") }
         guard let b = Browser.shared else { pendingURLs += handled; return }
-        b.open(urls: handled)
+        b.open(urls: handled, external: true)
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {

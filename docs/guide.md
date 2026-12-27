@@ -31,12 +31,30 @@
 - **Tabs** form a tree: links opened with ⌘-click, middle-click or `window.open` become
   children. ⌘⌥↑/↓ parent/child, ⌃Tab or ⌘⇧[ ] cycle, ⌘1…9, ⌘W closes (on the window's
   last page, in every Space, it closes the window; Settings › Tabs & Spaces turns that off),
-  ⌘⌥W closes with children, ⌘⇧T reopens the last closed tab (`a ` in the palette searches
-  archived ones). Drag rows to re-parent; right-click for pin, duplicate, folders,
-  Container and Space moves. Pinned tabs sit above the tree as titled rows. A speaker
+  ⌘⌥W closes with children, ⌘⇧T reopens the last closed tab, folder or window (`a ` in the
+  palette searches archived tabs). Closing a tab that opened in front of its page goes back to
+  that page. Drag rows to re-parent; right-click for rename, copy link, pin, duplicate, folders,
+  and moves to another Container, Space or window. A page keeps running when its tab changes
+  window. Pinned tabs sit above the tree as titled rows. A speaker
   marks tabs making sound (WebAudio included). It stays to the left of the close button
   when you hover. Click the speaker to mute or unmute without selecting
   the tab. Option-click it to mute other tabs playing audio in this window.
+- **Peek**: ⇧-click a link (or right-click › **Peek at Link**) to read it over the page you are
+  on. Esc, ⌘W or a click outside closes it; ⌘O keeps it as a child tab. ⇧⌘T brings back a
+  closed one.
+- **⌃Tab by last use** (Settings › Tabs & Spaces › *⌃⇥ goes through tabs*, off): a tap returns
+  to the previous tab of the Space, and holding ⌃ shows the list to step through. Esc stays.
+  ⌘⇧[ ] keep sidebar order.
+- **Links from other apps** open as a tab, or in a small window of their own (Settings › Tabs &
+  Spaces). There ⌘O, or its button, moves the page into the main window.
+- **Rename Tab…** and **Close Duplicate Tabs** (this Space, same Container; pinned and visible
+  tabs stay) are in the Tabs menu and ⌘K. An empty name goes back to the page's title.
+- **Back and Forward**: right-click or hold for the tab's earlier or later pages. ⌘-click or
+  middle-click opens one behind the current tab.
+- **Find** (⌘F) counts matches; ⌘G and ⇧⌘G step through them, also with the bar closed, and ⌘E
+  searches for the selected text.
+- **Copying**: ⇧⌘C copies the address without tracking parameters, ⌥⇧⌘C as a Markdown link.
+- **Open File…** (⌘O) opens pages, PDFs, images, text and media from disk.
 - **Jump to Heading** (⇧⌘F) lets you search the first 500 visible headings in the main
   document. Press Return to scroll there. angl reads the headings only when you ask.
 - **Reader** (⌥⌘R) shows a page's article alone, in angl's colours and font, with its tables, code and
@@ -48,13 +66,13 @@
 - **Share Tab with Agents** (⌘K, Tabs menu) lets an AI agent use the tab in front, signed in as you are:
   see [Agents](#agents).
 - **Print** (⌘P) opens the macOS print sheet for the active page, including Save as PDF.
-- **Bookmarks** (⌘D) come up in the palette (`b ` searches only them). Right-click a
+- **Bookmarks** (⌘D, again to edit) come up in the palette (`b ` searches only them). Right-click a
   bookmark there or in Favorites to open it in a new tab, window or split, copy the link,
   add or remove it from Favorites, edit its title and address, or delete it.
 
 ## Spaces and sidebar
 
-- **Spaces** (⌃1…9, ⌃⇧←/→, the squares in the sidebar; ＋ adds one) each have a tab tree
+- **Spaces** (⌃1…9, ⌃⇧←/→, a two-finger swipe across the sidebar, or its squares; ＋ adds one) each have a tab tree
   and a default Container; `angl://spaces` edits and deletes both (deleting a Container erases
   its cookies and storage; its Spaces and tabs move to another). A new Space shares the current
   Container. Containers have separate cookies and storage, an optional HTTP/SOCKS5 proxy
@@ -113,6 +131,10 @@
 
 ## Privacy and passwords
 
+- **Plain HTTP** pages on the internet show a struck-out lock in place of the site icon in the
+  address pill. Local, private and Tailscale addresses, `.onion` and `.i2p` don't.
+- **Links to other apps** (`zoommtg:`, `slack:` …) ask once per site and kind of link; the site
+  panel resets the answers. Mail, phone, message and FaceTime links open directly.
 - **Hardening** (Settings › Privacy & blocking › Security › WebKit restrictions, or per site): `noJIT` runs JavaScript without the JIT
   (macOS 26.4+), `lockdown` is WebKit Lockdown Mode. JavaScript itself stays on by default;
   switch it off globally or per site.
@@ -271,7 +293,7 @@ Profiles are separate instances: `open -na angl --args --profile NAME`.
 - Reader and Copy Page as Markdown see the main document only: frames, video and form contents are left
   out. On pages that aren't articles they may choose too much or too little; select text to copy
   exactly that.
-- No extensions. Find has no match count. Volume only attenuates, and only the page's
+- No extensions. Volume only attenuates, and only the page's
   audio/video elements (not WebAudio or detached `Audio()` objects); mute covers everything.
 - Night audio covers Media Source video with one audio stream at 1× speed. Other media
   (progressive files, native HLS, page Web Audio), DRM, Media Source in workers, other speeds and

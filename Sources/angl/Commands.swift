@@ -148,7 +148,10 @@ enum Commands {
             },
             Command("window.new", "New Window", .file, "cmd+n", needsWindow: false) { _ in Browser.shared.newWindow() },
             Command("tab.reopen", "Reopen Closed Tab or Window", .file, "cmd+shift+t", needsWindow: false) { Browser.shared.reopenClosed(in: $0) },
-            Command("file.open", "Open File…", .file, "cmd+o", needsWindow: false) { _ in
+            Command("file.open", "Open File…", .file, "cmd+o", needsWindow: false) { w in
+                // A peek or a small window has a page waiting to be opened properly.
+                if let w, w.peek != nil { w.keepPeek(); return }
+                if let w, w.little { w.moveToMainWindow(); return }
                 let panel = NSOpenPanel()
                 panel.allowsMultipleSelection = true
                 panel.allowedContentTypes = [.html, .webArchive, .pdf, .image, .svg, .plainText, .json, .xml, .movie, .audio]
@@ -180,6 +183,7 @@ enum Commands {
             Command("find.prev", "Find Previous", .edit, "cmd+shift+g") { $0?.findNext(backwards: true) },
             Command("find.selection", "Use Selection for Find", .edit, "cmd+e") { $0?.findSelection() },
             Command("nav.copyURL", "Copy Clean URL", .edit, "cmd+shift+c") { $0?.copyCleanURL() },
+            Command("nav.copyMarkdown", "Copy Link as Markdown", .edit, "cmd+opt+shift+c") { $0?.copyMarkdownLink() },
 
             Command("view.sidebar", "Toggle Sidebar", .view, "cmd+s") { $0?.toggleSidebar() },
             Command("view.sidebarAlt", "Toggle Sidebar", .view, "cmd+shift+l") { $0?.toggleSidebar() },
@@ -238,8 +242,8 @@ enum Commands {
             Command("page.snapshots", "Show Snapshots", .history, needsWindow: false) { w in open(w, InternalPages.url("snapshots")) },
             Command("page.sites", "Show Site Settings", .history, needsWindow: false) { w in open(w, InternalPages.url("sites")) },
 
-            Command("tab.next", "Next Tab", .tabs, "ctrl+tab") { $0?.selectTab(offset: 1) },
-            Command("tab.prev", "Previous Tab", .tabs, "ctrl+shift+tab") { $0?.selectTab(offset: -1) },
+            Command("tab.next", "Next Tab", .tabs, "ctrl+tab") { $0?.controlTab(1) },
+            Command("tab.prev", "Previous Tab", .tabs, "ctrl+shift+tab") { $0?.controlTab(-1) },
             Command("tab.nextAlt", "Next Tab", .tabs, "cmd+shift+]") { $0?.selectTab(offset: 1) },
             Command("tab.prevAlt", "Previous Tab", .tabs, "cmd+shift+[") { $0?.selectTab(offset: -1) },
             Command("tab.parent", "Parent Tab", .tabs, "cmd+opt+up") { $0?.selectParent() },
@@ -249,6 +253,9 @@ enum Commands {
             Command("tab.pip", "Picture in Picture", .tabs, "cmd+opt+p") { w in w?.active?.togglePictureInPicture() },
             Command("tab.share", "Share Tab with Agents", .tabs) { w in w?.active.map { AgentShare.shared.toggle($0) } },
             Command("tab.duplicate", "Duplicate Tab", .tabs) { w in w?.active.map { w?.duplicate($0) } },
+            Command("tab.rename", "Rename Tab…", .tabs) { w in w?.shownNode.map { w?.rename($0) } },
+            Command("tab.moveWindow", "Move Tab to New Window", .tabs) { w in w?.shownNode.map { w?.moveToNewWindow([$0]) } },
+            Command("tab.closeDuplicates", "Close Duplicate Tabs", .tabs) { $0?.closeDuplicates() },
             Command("split.toggle", "Split View / Exit Split", .tabs, "cmd+opt+\\") { $0?.toggleSplitChooser() },
             Command("split.left", "Focus Left Pane", .tabs, "cmd+opt+left") { $0?.focusSplitPane(left: true) },
             Command("split.right", "Focus Right Pane", .tabs, "cmd+opt+right") { $0?.focusSplitPane(left: false) },

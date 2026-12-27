@@ -140,14 +140,47 @@ final class Browser {
     }
 
     /// Open URLs handed to us by the system (default browser, `open -a angl URL`).
-    func open(urls: [URL]) {
+    func open(urls: [URL], external: Bool = false) {
         if urls.contains(where: { u in
             guard ["http", "https"].contains(u.scheme?.lowercased() ?? "") else { return false }
             return policy(for: u).blocker && settings.blocking.lists.contains(where: \.enabled)
         }) { web.blocker.prepare() }
-        let w = frontWindow ?? newWindow()
+        if external, settings.tabs.externalLinks == .window, !urls.isEmpty {
+            for u in urls { openLittleWindow(u) }
+            return
+        }
+        let w = mainWindow ?? newWindow()
         for u in urls { w.openTab(u, activate: true) }
         w.window?.makeKeyAndOrderFront(nil)
+    }
+
+    /// The window links open in: the one last used that isn't a small window.
+    var mainWindow: BrowserWindowController? {
+        if let front = frontWindow, !front.little { return front }
+        return NSApp.orderedWindows.lazy.compactMap { $0.windowController as? BrowserWindowController }.first { !$0.little }
+            ?? windows.last { !$0.little }
+    }
+
+    /// A window about to be given its tabs.
+    func emptyWindow(in space: UUID) -> BrowserWindowController {
+        let front = frontWindow?.window
+        let w = newWindow(saved: SavedWindow(frame: front.map { NSStringFromRect($0.frame.offsetBy(dx: 24, dy: -24)) }, activeWorkspace: space,
+                                             trees: [], sidebarHidden: nil, sidebarWidth: nil))
+        return w
+    }
+
+    /// tabs.externalLinks: a link from another app on its own, in the Space in front.
+    private func openLittleWindow(_ url: URL) {
+        if let w = windows.first(where: { $0.little && $0.active?.url == url }) { w.window?.makeKeyAndOrderFront(nil); return }
+        let area = (frontWindow?.window?.screen ?? NSScreen.main)?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1280, height: 800)
+        let size = NSSize(width: min(900, area.width - 80), height: min(720, area.height - 80))
+        let step = CGFloat(windows.filter(\.little).count % 6) * 24
+        let frame = NSRect(x: area.midX - size.width / 2 + step, y: area.midY - size.height / 2 - step, width: size.width, height: size.height)
+        let w = newWindow(saved: SavedWindow(frame: NSStringFromRect(frame.integral), activeWorkspace: (mainWindow?.workspaceID ?? workspaces.workspaces[0].id),
+                                             trees: [], sidebarHidden: true, sidebarWidth: nil, little: true))
+        if w.palette.isVisible { w.palette.closePalette() }
+        w.openTab(url, activate: true)
+        w.focusContent()
     }
 
     // MARK: Closed windows

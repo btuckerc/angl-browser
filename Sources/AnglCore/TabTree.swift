@@ -8,6 +8,8 @@ public final class TabNode: Identifiable {
     public let id: UUID
     public let kind: Kind
     public var title: String
+    /// Tabs only: a name the user gave the tab; the page's own title stays in `title`.
+    public var customTitle: String?
     public var url: URL?
     /// Tabs only: overrides the workspace's container (set when a URL rule or "open in container" moved it).
     public var containerID: UUID?
@@ -184,6 +186,20 @@ public final class TabTree {
         remove(folder)
     }
 
+    /// Tabs showing a page another tab here already shows in the same container. Of each set the tab in
+    /// `keep` or the pinned one stays, else the one used last.
+    public func duplicates(keeping keep: Set<UUID> = []) -> [TabNode] {
+        struct Page: Hashable { var url: URL, container: UUID? }
+        let kept = { (n: TabNode) in keep.contains(n.id) || self.isPinned(n) }
+        var sets: [Page: [TabNode]] = [:]
+        for n in allTabs { if let u = n.url { sets[Page(url: u, container: n.containerID), default: []].append(n) } }
+        let gone = Set(sets.values.filter { $0.count > 1 }.flatMap { tabs -> [UUID] in
+            let last = tabs.contains(where: kept) ? nil : tabs.max { $0.lastActive < $1.lastActive }
+            return tabs.filter { !kept($0) && $0 !== last }.map(\.id)
+        })
+        return allTabs.filter { gone.contains($0.id) }
+    }
+
     /// Next tab to show after `node` closes: the previous sibling's last tab, else (when children are
     /// promoted) its first child, else the next sibling, else the nearest ancestor tab, else any tab.
     public func successor(of node: TabNode, closingSubtree: Bool = false) -> TabNode? {
@@ -231,8 +247,10 @@ public struct SavedNode: Codable, Equatable, Sendable {
     public var state: Data?
     public var lastActive: Date?
     public var children: [SavedNode]?
+    public var customTitle: String?
 
     public init(_ n: TabNode) {
+        customTitle = n.customTitle
         id = n.id; kind = n.kind; title = n.title; url = n.url?.absoluteString; containerID = n.containerID
         collapsed = n.collapsed ? true : nil; state = n.interactionState; lastActive = n.lastActive
         children = n.children.isEmpty ? nil : n.children.map(SavedNode.init)
@@ -251,6 +269,7 @@ public struct SavedNode: Codable, Equatable, Sendable {
         let n = TabNode(id: id, kind: kind, title: title, url: url.flatMap(URL.init(string:)),
                         containerID: containerID, collapsed: collapsed ?? false, interactionState: state,
                         lastActive: lastActive ?? Date())
+        n.customTitle = customTitle
         tree.insert(n, under: parent, at: index)
         for c in children ?? [] { c.makeNode(into: tree, under: n) }
         return n
@@ -291,6 +310,7 @@ public struct SavedTree: Codable, Equatable, Sendable {
         for p in pinned {
             let n = TabNode(id: p.id, kind: .tab, title: p.title, url: p.url.flatMap(URL.init(string:)),
                             containerID: p.containerID, interactionState: p.state, lastActive: p.lastActive ?? Date())
+            n.customTitle = p.customTitle
             t.pin(n)
         }
         for n in nodes { n.makeNode(into: t, under: nil) }
@@ -315,8 +335,12 @@ public struct SavedWindow: Codable, Equatable, Sendable {
     public var trees: [SavedTree]
     public var sidebarHidden: Bool?
     public var sidebarWidth: Double?
+    /// A small window opened for a link from another app.
+    public var little: Bool?
 
-    public init(frame: String?, activeWorkspace: UUID, trees: [SavedTree], sidebarHidden: Bool?, sidebarWidth: Double?) {
+    public init(frame: String?, activeWorkspace: UUID, trees: [SavedTree], sidebarHidden: Bool?, sidebarWidth: Double?,
+                little: Bool? = nil) {
+        self.little = little
         self.frame = frame; self.activeWorkspace = activeWorkspace; self.trees = trees
         self.sidebarHidden = sidebarHidden; self.sidebarWidth = sidebarWidth
     }

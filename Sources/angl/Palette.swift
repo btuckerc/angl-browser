@@ -618,8 +618,7 @@ final class SidebarPaletteHeader: FlatView, NSGestureRecognizerDelegate {
         pill.addSubview(identity); pill.addSubview(url); pill.addSubview(site)
         back.toolTip = "Back (⌘[)"; forward.toolTip = "Forward (⌘])"; reload.toolTip = "Reload (⌘R)"
         site.toolTip = "Site settings (⇧⌘I)"
-        back.action = { [weak self] in self?.owner?.active?.webView?.goBack() }
-        forward.action = { [weak self] in self?.owner?.active?.webView?.goForward() }
+        BrowserWindowController.wire(back: back, forward: forward) { [weak self] in self?.owner }
         reload.action = { [weak self] in guard let t = self?.owner?.active else { return }; if t.isLoading { t.webView?.stopLoading() } else { t.reload(fromOrigin: false) } }
         hide.action = { [weak self] in self?.owner?.toggleSidebar() }
         site.action = { [weak self] in self?.owner?.showSitePanel() }

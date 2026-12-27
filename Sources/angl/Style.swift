@@ -367,6 +367,11 @@ extension NSRectEdge {
 /// A square glyph button: no bezel, hover fill, tinted symbol or text.
 final class GlyphButton: NSView {
     var action: (() -> Void)?
+    /// ⌘-click and middle-click.
+    var altAction: (() -> Void)?
+    /// A menu for a right-click or a held press.
+    var heldMenu: (() -> NSMenu?)?
+    private var hold: Timer?
     var image: NSImage? { didSet { if image !== oldValue { needsDisplay = true } } }
     /// Align inline SF Symbols by their optical bounds, including when a narrow button hides its label.
     var alignsInlineSymbol = false { didSet { if alignsInlineSymbol != oldValue { needsDisplay = true } } }
@@ -411,6 +416,26 @@ final class GlyphButton: NSView {
     override func mouseDown(with event: NSEvent) {
         hovering = true
         pressed = isEnabled
+        guard pressed, heldMenu != nil else { return }
+        let t = Timer(timeInterval: 0.35, repeats: false) { [weak self] _ in MainActor.assumeIsolated { self?.showHeldMenu() } }
+        RunLoop.main.add(t, forMode: .common)
+        hold = t
+    }
+
+    private func showHeldMenu() {
+        hold?.invalidate()
+        guard isEnabled, let menu = heldMenu?() else { return }
+        pressed = false
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: bounds.maxY + 4), in: self)
+        hovering = false
+    }
+
+    override func rightMouseDown(with event: NSEvent) {
+        if heldMenu == nil { super.rightMouseDown(with: event) } else { showHeldMenu() }
+    }
+
+    override func otherMouseUp(with event: NSEvent) {
+        if event.buttonNumber == 2, isEnabled, let altAction { altAction() } else { super.otherMouseUp(with: event) }
     }
 
     // AppKit can defer enter/exit events during a drag. Let users slide off to cancel or back on to press.
@@ -422,7 +447,8 @@ final class GlyphButton: NSView {
         hovering = visibleRect.contains(convert(event.locationInWindow, from: nil))
         let activate = pressed && hovering && isEnabled
         pressed = false
-        if activate { action?() }
+        hold?.invalidate()
+        if activate { if let altAction, event.modifierFlags.contains(.command) { altAction() } else { action?() } }
     }
 
     override func draw(_ dirtyRect: NSRect) {

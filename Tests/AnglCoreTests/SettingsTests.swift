@@ -78,4 +78,20 @@ final class SettingsTests: XCTestCase {
         XCTAssertEqual(s.content.zoom, 1.25)
         XCTAssertEqual(s.content.javascript, Settings().content.javascript)
     }
+
+    func testOnlyPlainHTTPAcrossTheInternetIsInsecure() {
+        for bad in ["http://example.com/", "http://8.8.8.8/", "http://172.32.0.1/", "http://sub.example.org:8080/a", "http://[2606:4700::1111]/"] {
+            XCTAssertTrue(Omnibox.isInsecure(URL(string: bad)!), bad)
+        }
+        for fine in ["https://example.com/", "http://localhost:3000/", "http://127.0.0.1/", "http://192.168.1.1/", "http://10.0.0.2/",
+                     "http://172.16.0.1/", "http://100.100.1.2/", "http://nas.local/", "http://nous/", "http://box.tail1234.ts.net/",
+                     "http://stats.i2p/", "http://abc.onion/", "http://[::1]/", "http://[fd7a:115c::1]/", "angl://settings", "file:///tmp/a.html"] {
+            XCTAssertFalse(Omnibox.isInsecure(URL(string: fine)!), fine)
+        }
+    }
+
+    func testMarkdownLinkEscapesWhatWouldEndIt() {
+        XCTAssertEqual(Omnibox.markdownLink(title: "a [b]\nc \\", url: URL(string: "https://en.wikipedia.org/wiki/Swift_(bird)")!),
+                       "[a \\[b\\] c \\\\](https://en.wikipedia.org/wiki/Swift_%28bird%29)")
+    }
 }

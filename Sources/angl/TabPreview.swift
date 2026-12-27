@@ -125,7 +125,7 @@ final class TabPreview {
             if url.scheme == InternalPages.scheme { return InternalPages.title(for: url) }
             return url.host() ?? url.scheme
         } ?? "New Tab"
-        let title = node.title.isEmpty ? site : Browser.shared.settings.tabs.tabTitle(node.title)
+        let title = node.customTitle ?? (node.title.isEmpty ? site : Browser.shared.settings.tabs.tabTitle(node.title))
         let detail = title == site ? "" : site
         let body = FlatView()
         body.fill = style.glass ? nil : style.raised

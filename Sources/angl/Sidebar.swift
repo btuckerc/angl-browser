@@ -27,6 +27,7 @@ final class SidebarView: MaterialView, NSOutlineViewDataSource, NSOutlineViewDel
     private var outlineWidth: CGFloat = 1
     private var outlineVisible = false
     private var renaming: TabNode?
+    private var renameCancelled = false
     /// True while reloadData re-expands rows; expand/collapse callbacks must not persist it.
     private var syncing = false
     /// The tree and `TabTree.revision` the outline's rows were last built from.
@@ -228,7 +229,7 @@ final class SidebarView: MaterialView, NSOutlineViewDataSource, NSOutlineViewDel
         syncing = false
         syncedTree = tree
         syncedRevision = TabTree.revision
-        if let a = owner.active?.node {
+        if let a = owner.shownNode {
             let row = outline.row(forItem: a)
             if row >= 0 {
                 if !outline.selectedRowIndexes.contains(row) || outline.selectedRowIndexes.count > 1 {
@@ -247,7 +248,7 @@ final class SidebarView: MaterialView, NSOutlineViewDataSource, NSOutlineViewDel
     func activeChanged(from previous: TabNode?) {
         preview?.cancel()
         guard renaming == nil, syncedTree === tree, syncedRevision == TabTree.revision,
-              let a = owner.active?.node else { reload(); return }
+              let a = owner.shownNode else { reload(); return }
         let row = outline.row(forItem: a)
         guard row >= 0 || tree.isPinned(a) else { reload(); return }
         if tree.isPinned(a) || previous.map(tree.isPinned) == true { pinned.needsDisplay = true }
@@ -395,7 +396,7 @@ final class SidebarView: MaterialView, NSOutlineViewDataSource, NSOutlineViewDel
 
     private func configure(_ rv: TabRowView, _ n: TabNode) {
         rv.style = style
-        rv.isActiveTab = owner.active?.node === n
+        rv.isActiveTab = owner.shownNode === n
         rv.isSplitPartner = !rv.isActiveTab && owner.isSplitMember(n)
         rv.needsDisplay = true
     }
@@ -403,7 +404,7 @@ final class SidebarView: MaterialView, NSOutlineViewDataSource, NSOutlineViewDel
     func configure(_ cell: TabCell, _ n: TabNode) {
         let s = style
         cell.node = n
-        cell.title.font = owner.active?.node === n ? s.emphasis : s.ui
+        cell.title.font = owner.shownNode === n ? s.emphasis : s.ui
         cell.badge.font = s.monoSmall
         cell.badge.textColor = s.secondary
         cell.close.tint = s.secondary
@@ -421,7 +422,7 @@ final class SidebarView: MaterialView, NSOutlineViewDataSource, NSOutlineViewDel
         } else {
             let t = owner.liveTab(n)
             cell.title.stringValue = owner.titleForTab(n, live: t)
-            let loaded = t?.isLoaded == true || owner.active?.node === n
+            let loaded = t?.isLoaded == true || owner.shownNode === n
             cell.title.textColor = loaded ? s.primary : s.muted
             cell.icon.image = s.siteIcon(for: n.url, tab: t)
             cell.icon.alphaValue = loaded ? 1 : s.inactiveIconAlpha
@@ -429,7 +430,7 @@ final class SidebarView: MaterialView, NSOutlineViewDataSource, NSOutlineViewDel
                 Tab.warmFavicon(for: n.url) { [weak cell, weak n, weak self] in
                     guard let self, let cell, let n, cell.node === n else { return }
                     cell.icon.image = self.style.siteIcon(for: n.url, tab: self.owner.liveTab(n))
-                    if self.owner.active?.node === n { self.owner.navBar.update() }
+                    if self.owner.shownNode === n { self.owner.navBar.update() }
                 }
             }
             cell.badge.stringValue = n.collapsed && !n.children.isEmpty ? "\(n.descendantCount(tabsOnly: false))" : ""
@@ -497,26 +498,42 @@ final class SidebarView: MaterialView, NSOutlineViewDataSource, NSOutlineViewDel
         for n in nodes where owner.tree.node(n.id) != nil { owner.close(node: n, subtree: false) }
     }
 
-    // MARK: Rename folders inline
+    // MARK: Rename inline
 
-    func beginRename(_ folder: TabNode) {
-        let row = outline.row(forItem: folder)
-        guard row >= 0, let cell = outline.view(atColumn: 0, row: row, makeIfNecessary: true) as? TabCell else { return }
-        renaming = folder
+    @discardableResult
+    func beginRename(_ node: TabNode) -> Bool {
+        let row = outline.row(forItem: node)
+        guard row >= 0 else { return false }
+        outline.scrollRowToVisible(row)
+        guard let cell = outline.view(atColumn: 0, row: row, makeIfNecessary: true) as? TabCell else { return false }
+        renaming = node
         cell.title.isEditable = true
         cell.title.delegate = self
         window?.makeFirstResponder(cell.title)
         cell.title.currentEditor()?.selectAll(nil)
+        return true
+    }
+
+    /// Esc puts the old name back.
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+        guard selector == #selector(NSResponder.cancelOperation(_:)), let n = renaming else { return false }
+        control.stringValue = n.isFolder ? n.title : owner.titleForTab(n, live: owner.liveTab(n))
+        textView.string = control.stringValue
+        renameCancelled = true
+        window?.makeFirstResponder(outline)
+        return true
     }
 
     func controlTextDidEndEditing(_ obj: Notification) {
         guard let field = obj.object as? NSTextField, let n = renaming else { return }
-        let name = field.stringValue.trimmingCharacters(in: .whitespaces)
-        if !name.isEmpty { n.title = name }
         field.isEditable = false
         renaming = nil
-        owner.browser.markSessionDirty()
-        reload()
+        if renameCancelled { renameCancelled = false; reload() } else { owner.setName(field.stringValue, of: n) }
+        // Done naming a tab: the keyboard goes back to its page.
+        if !n.isFolder { DispatchQueue.main.async { [weak self] in
+            guard let self, window?.firstResponder === window || window?.firstResponder === outline else { return }
+            owner.focusContent()
+        } }
     }
 
     // MARK: Context menu
@@ -546,6 +563,14 @@ final class SidebarView: MaterialView, NSOutlineViewDataSource, NSOutlineViewDel
             let t = o.tab(n)
             menu.addItem(ClosureMenuItem("Reload") { t.reload(fromOrigin: false) })
             menu.addItem(ClosureMenuItem("Duplicate") { [weak o] in o?.duplicate(t) })
+            menu.addItem(ClosureMenuItem("Rename…") { [weak o] in o?.rename(n) })
+            let links = selection.compactMap { $0.url.map { CleanURL.clean($0).absoluteString } }
+            if !links.isEmpty {
+                menu.addItem(ClosureMenuItem(links.count > 1 ? "Copy \(links.count) Links" : "Copy Link") {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(links.joined(separator: "\n"), forType: .string)
+                })
+            }
             menu.addItem(ClosureMenuItem(o.tree.isPinned(n) ? "Unpin" : "Pin") { [weak o] in o?.togglePin(t) })
             if o.browser.settings.tabs.favorites, n.url != nil {
                 let isFavorite = o.browser.bookmarks.flattened().contains { $0.url == n.url?.absoluteString && $0.favorite }
@@ -585,6 +610,19 @@ final class SidebarView: MaterialView, NSOutlineViewDataSource, NSOutlineViewDel
         let si = NSMenuItem(title: "Move to Space", action: nil, keyEquivalent: "")
         si.submenu = spaces
         menu.addItem(si)
+        let windows = NSMenu()
+        windows.addItem(ClosureMenuItem("New Window") { [weak o] in o?.moveToNewWindow(selection) })
+        let others = o.browser.windows.filter { $0 !== o }
+        if !others.isEmpty { windows.addItem(.separator()) }
+        for w in others {
+            windows.addItem(ClosureMenuItem(String((w.window?.title ?? "angl").prefix(60))) { [weak o, weak w] in
+                guard let o, let w else { return }
+                for s in selection { o.move(s, to: w) }
+            })
+        }
+        let wi = NSMenuItem(title: "Move to Window", action: nil, keyEquivalent: "")
+        wi.submenu = windows
+        menu.addItem(wi)
         menu.addItem(.separator())
         if !o.tree.isPinned(n) {
             menu.addItem(ClosureMenuItem(selection.count > 1 ? "Group \(selection.count) into Folder" : "Group into Folder", key: "") { [weak o] in
@@ -1025,7 +1063,7 @@ final class PinnedRows: NSView, NSViewToolTipOwner {
                 let r = rect(i)
                 guard r.intersects(dirtyRect) else { continue }
                 let t = owner.liveTab(n)
-                let active = owner.active?.node === n
+                let active = owner.shownNode === n
                 if active { s.drawSelectedRow(r) }
                 let rounded = s.smallRadius > 0
                 let leftX: CGFloat = rounded ? 12 : 8
@@ -1039,7 +1077,7 @@ final class PinnedRows: NSView, NSViewToolTipOwner {
                     Tab.warmFavicon(for: n.url) { [weak self, weak n] in
                         guard let self, let n else { return }
                         self.setNeedsDisplay(r)
-                        if self.owner.active?.node === n { self.owner.navBar.update() }
+                        if self.owner.shownNode === n { self.owner.navBar.update() }
                     }
                 }
                 let attrs: [NSAttributedString.Key: Any] = [.font: active ? s.emphasis : s.ui, .foregroundColor: loaded ? s.primary : s.muted]
@@ -1114,7 +1152,7 @@ final class PinnedRows: NSView, NSViewToolTipOwner {
         if let tab, (tab.muted || tab.isPlaying) && speaker(rect(i)).contains(point) {
             return tab.muted ? "Unmute tab (⌥ mutes other tabs)" : "Mute tab (⌥ mutes other tabs)"
         }
-        return owner.sidebar?.preview != nil && owner.active?.node !== node ? "" : title(node, tab)
+        return owner.sidebar?.preview != nil && owner.shownNode !== node ? "" : title(node, tab)
     }
 
     override func layout() {
@@ -1136,7 +1174,7 @@ final class PinnedRows: NSView, NSViewToolTipOwner {
         if let axRows { return axRows }
         let o = owner
         let rows = nodes.enumerated().map { i, n in
-            let e = PressableElement(.row, title(n, o.liveTab(n)), in: self, selected: o.active?.node === n)
+            let e = PressableElement(.row, title(n, o.liveTab(n)), in: self, selected: o.shownNode === n)
             e.press = { [weak self, weak n] in
                 guard let self, let n else { return false }
                 self.owner.activate(self.owner.tab(n))

@@ -150,4 +150,38 @@ final class TabTreeTests: XCTestCase {
         t.insert(TabNode.tab(URL(string: "https://a.test/")!), under: folder)
         XCTAssertTrue(SavedTree(workspaceID: UUID(), tree: t, activeTab: nil).hasPages)
     }
+
+    func testATabsOwnNameSurvivesAndOlderSessionsStillLoad() throws {
+        let t = TabTree()
+        let a = tab("a"), pin = tab("pin")
+        a.customTitle = "Taxes"; pin.customTitle = "Mail"
+        t.insert(a); t.pin(pin)
+        let data = try JSONEncoder().encode(SavedTree(workspaceID: UUID(), tree: t, activeTab: nil))
+        let back = try JSONDecoder().decode(SavedTree.self, from: data).makeTree()
+        XCTAssertEqual(back.root.children.first?.customTitle, "Taxes")
+        XCTAssertEqual(back.root.children.first?.title, "a")
+        XCTAssertEqual(back.pinned.first?.customTitle, "Mail")
+        let old = try JSONDecoder().decode(SavedNode.self, from: Data(#"{"id":"\#(UUID().uuidString)","kind":"tab","title":"x"}"#.utf8))
+        XCTAssertNil(old.customTitle)
+        let window = try JSONDecoder().decode(SavedWindow.self, from: Data(#"{"activeWorkspace":"\#(UUID().uuidString)","trees":[]}"#.utf8))
+        XCTAssertNil(window.little)
+    }
+
+    func testDuplicatesKeepThePinnedShownOrLatestTab() {
+        let t = TabTree()
+        func page(_ path: String, age: TimeInterval, container: UUID? = nil) -> TabNode {
+            let n = TabNode.tab(URL(string: "https://a.test/\(path)")!, containerID: container)
+            n.lastActive = Date(timeIntervalSince1970: 1000 - age)
+            t.insert(n)
+            return n
+        }
+        let old = page("x", age: 9), latest = page("x", age: 1), other = page("x", age: 20, container: UUID())
+        let alone = page("y", age: 5)
+        let pin = page("z", age: 50), copy = page("z", age: 1)
+        t.pin(pin)
+        t.insert(TabNode.tab(nil)); t.insert(TabNode.tab(nil))
+        XCTAssertEqual(t.duplicates().map(\.id), [old.id, copy.id])
+        XCTAssertEqual(t.duplicates(keeping: [old.id]).map(\.id), [latest.id, copy.id])
+        XCTAssertFalse(t.duplicates().contains { $0 === other || $0 === alone })
+    }
 }

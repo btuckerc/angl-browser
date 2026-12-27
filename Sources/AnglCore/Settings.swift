@@ -88,6 +88,12 @@ public struct Settings: Codable, Equatable, Sendable {
         /// Favourite bookmarks as an icon row above every Space's tree.
         public var favorites = false
         public var splitView = false
+        /// ⌃⇥ walks the tree, or this Space's tabs by when they were last used.
+        public enum ControlTab: String, Codable, Sendable, CaseIterable { case order, recent }
+        public var controlTab: ControlTab = .order
+        /// Where a link clicked in another app opens.
+        public enum ExternalLinks: String, Codable, Sendable, CaseIterable { case tab, window }
+        public var externalLinks: ExternalLinks = .tab
         /// ⌘W on the window's last tab (every Space empty) closes the window instead of leaving an empty tab.
         public var closeWindowWithLastTab = true
     }

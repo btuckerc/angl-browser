@@ -92,6 +92,12 @@ function layout() {
         S('tabs.favorites', 'Favorites row', 'Favorite bookmarks above the tab tree.', { keywords: 'bookmarks favourites icons space' }),
         S('tabs.splitView', 'Split view', 'Two tabs side by side with ⌥⌘\\.', { keywords: 'panes split screen two tabs' }),
         S('tabs.closeWindowWithLastTab', 'Close window with last tab', '⌘W on the last tab in every Space.', { keywords: 'quit cmd w last close empty' }),
+        S('tabs.controlTab', '⌃⇥ goes through tabs', 'Last used: tap for the previous tab, hold ⌃ to pick from a list.', {
+          options: [['order', 'In sidebar order'], ['recent', 'Last used first']], keywords: 'control tab switcher recent mru cycle most recently used order',
+        }),
+        S('tabs.externalLinks', 'Links from other apps', 'Small window: read the link on its own, then ⌘O moves it into the main window.', {
+          options: [['tab', 'New tab'], ['window', 'Small window']], keywords: 'external links little window mini default browser mail slack open',
+        }),
       ]),
       group('Spaces', [
         S('tabs.routeByURL', 'Route tabs by URL', 'Matching sites open in their Space and container.', { keywords: 'route tabs to spaces workspace routing domain automatic isolation cookies rules' }),

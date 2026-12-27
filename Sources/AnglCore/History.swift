@@ -259,7 +259,7 @@ public final class HistoryStore: @unchecked Sendable {
                 guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else { throw Self.databaseError(db) }
                 defer { sqlite3_finalize(statement) }
                 bind(statement, values: [record.id.uuidString, record.reason.rawValue,
-                                         record.createdAt.timeIntervalSince1970, record.saved.url ?? "", record.saved.title])
+                                         record.createdAt.timeIntervalSince1970, record.saved.url ?? "", record.saved.customTitle ?? record.saved.title])
                 _ = payload.withUnsafeBytes { bytes in
                     sqlite3_bind_blob(statement, 6, bytes.baseAddress, Int32(payload.count),
                                       unsafeBitCast(-1, to: sqlite3_destructor_type.self))

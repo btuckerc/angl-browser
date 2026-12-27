@@ -7,7 +7,8 @@ import WebKit
 @MainActor
 final class Tab: NSObject, WKNavigationDelegate, WKUIDelegate {
     let node: TabNode
-    unowned let owner: BrowserWindowController
+    /// Changes only when the tab moves to another window.
+    unowned var owner: BrowserWindowController
     private(set) var webView: AnglWebView?
     private var observers: [NSKeyValueObservation] = []
     private(set) var policy: SitePolicy?
@@ -464,6 +465,11 @@ final class Tab: NSObject, WKNavigationDelegate, WKUIDelegate {
                 owner.openChild(of: self, url: url, configuration: nil, activate: flags.contains(.shift))
                 return (.cancel, preferences)
             }
+            // ⇧-click reads the link over this page.
+            if flags.contains(.shift), web, owner.active === self || owner.isSplitMember(node) {
+                owner.peek(url, from: self)
+                return (.cancel, preferences)
+            }
         }
         guard mainFrame else { return (.allow, preferences) }
 
@@ -879,6 +885,10 @@ final class AnglWebView: WKWebView {
             ClosureMenuItem("Open Link in New Tab") { [weak tab] in
                 guard let tab else { return }
                 tab.owner.openChild(of: tab, url: link, configuration: nil, activate: false)
+            },
+            ClosureMenuItem("Peek at Link") { [weak tab] in
+                guard let tab else { return }
+                tab.owner.peek(link, from: tab)
             },
             ClosureMenuItem("Open Link in New Window") { [weak tab] in tab?.browser.newWindow(open: link) },
         ]

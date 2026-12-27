@@ -71,6 +71,33 @@ public enum Omnibox {
         if s.hasSuffix("/"), s.filter({ $0 == "/" }).count == 1 { s.removeLast() }
         return s
     }
+
+    /// Plain HTTP over the public internet: anyone on the way can read or change the page. Local names,
+    /// private and Tailscale addresses, and the encrypted .onion and .i2p networks don't count.
+    public static func isInsecure(_ url: URL) -> Bool {
+        guard url.scheme?.lowercased() == "http", let host = url.host()?.lowercased(), !host.isEmpty else { return false }
+        if host.contains(":") {
+            return !(host == "::1" || ["fe8", "fe9", "fea", "feb", "fc", "fd"].contains(where: host.hasPrefix))
+        }
+        let parts = host.split(separator: ".")
+        let ip = parts.compactMap { UInt8($0) }
+        if parts.count == 4, ip.count == 4 {
+            return switch (ip[0], ip[1]) {
+            case (127, _), (10, _), (192, 168), (169, 254), (172, 16...31), (100, 64...127): false
+            default: true
+            }
+        }
+        return parts.count > 1 && !["local", "localhost", "internal", "lan", "home", "test", "onion", "i2p"].contains(parts.last.map(String.init) ?? "")
+            && !host.hasSuffix(".home.arpa") && !host.hasSuffix(".ts.net")
+    }
+
+    /// `[title](url)`, with what would end either part early escaped.
+    public static func markdownLink(title: String, url: URL) -> String {
+        var text = title.split(whereSeparator: \.isNewline).joined(separator: " ")
+        for c in ["\\", "[", "]"] { text = text.replacingOccurrences(of: c, with: "\\" + c) }
+        let link = url.absoluteString.replacingOccurrences(of: "(", with: "%28").replacingOccurrences(of: ")", with: "%29")
+        return "[\(text)](\(link))"
+    }
 }
 
 /// Tracking-parameter stripping for navigations and copied URLs.

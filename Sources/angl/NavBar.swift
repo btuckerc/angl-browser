@@ -41,8 +41,7 @@ final class NavBar: FlatView, NSTextFieldDelegate {
         box.addSubview(siteButton)
         box.addSubview(progressBar)
         sidebarButton.action = { [weak owner] in owner?.toggleSidebar() }
-        backButton.action = { [weak owner] in owner?.active?.webView?.goBack() }
-        forwardButton.action = { [weak owner] in owner?.active?.webView?.goForward() }
+        BrowserWindowController.wire(back: backButton, forward: forwardButton) { [weak owner] in owner }
         reloadButton.action = { [weak owner] in
             guard let t = owner?.active else { return }
             if t.isLoading { t.webView?.stopLoading() } else { t.reload(fromOrigin: false) }
@@ -266,13 +265,17 @@ final class NavBar: FlatView, NSTextFieldDelegate {
 final class AddressIcon: NSImageView {
     func update(_ tab: Tab?, style: Style) {
         let container = tab?.container
-        let label = container.map { $0.name + ($0.proxy.map { " · " + $0.label } ?? "") }
+        let insecure = tab?.url.map(Omnibox.isInsecure) ?? false
+        let name = container.map { $0.name + ($0.proxy.map { " · " + $0.label } ?? "") }
+        let label = insecure ? "Not secure: others on the network can read or change this page" + (name.map { " · " + $0 } ?? "") : name
         if toolTip != label {
             toolTip = label
-            setAccessibilityLabel(label.map { "Container, " + $0 })
+            setAccessibilityLabel(insecure ? label : label.map { "Container, " + $0 })
         }
         let next: NSImage?
-        if let container, container.id != Container.defaultID || container.proxy != nil || container.clearOnQuit {
+        if insecure {
+            next = style.symbol("lock.slash", tint: style.warn)
+        } else if let container, container.id != Container.defaultID || container.proxy != nil || container.clearOnQuit {
             next = style.symbol("person.crop.circle", tint: style.workspaceColor(container.color))
         } else if let url = tab?.url {
             next = style.siteIcon(for: url, tab: tab)
@@ -414,7 +417,7 @@ enum Suggestions {
             for n in tr.allTabs {
                 guard n !== w.active?.node else { continue }
                 if !terms.isEmpty {
-                    let hay = (n.title + " " + (n.url?.absoluteString ?? "")).lowercased()
+                    let hay = ((n.customTitle ?? "") + " " + n.title + " " + (n.url?.absoluteString ?? "")).lowercased()
                     guard terms.allSatisfy({ hay.contains($0) }) else { continue }
                 }
                 out.append((n, ws))
@@ -426,13 +429,14 @@ enum Suggestions {
 
     /// Empty field: this window's other tabs, most recently used first.
     private static func recentTabs(_ w: BrowserWindowController) -> [Suggestion] {
-        tabMatches("", w).sorted { $0.0.lastActive > $1.0.lastActive }
-            .prefix(limit).map { tab($0, $1, w) }
+        let all = tabMatches("", w)
+        let space = Dictionary(all.map { ($0.0.id, $0.1) }) { a, _ in a }
+        return w.byRecency(all.map(\.0)).prefix(limit).compactMap { n in space[n.id].map { tab(n, $0, w) } }
     }
 
     private static func tab(_ n: TabNode, _ ws: Workspace, _ w: BrowserWindowController) -> Suggestion {
         let address = n.url.map(Omnibox.display) ?? ""
-        let title = n.title.isEmpty ? (address.isEmpty ? "New Tab" : address) : w.browser.settings.tabs.tabTitle(n.title)
+        let title = n.customTitle ?? (n.title.isEmpty ? (address.isEmpty ? "New Tab" : address) : w.browser.settings.tabs.tabTitle(n.title))
         return Suggestion(kind: .tab, title: title, detail: title == address ? "" : address,
                           hint: ws.id == w.workspaceID ? "" : ws.name, edit: n.url) { [weak w] _ in
             if let w { w.activate(w.tab(n)) }
