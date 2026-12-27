@@ -135,7 +135,9 @@ final class Tab: NSObject, WKNavigationDelegate, WKUIDelegate {
         wv.allowsMagnification = true
         wv.isInspectable = browser.settings.developer.inspector
         wv.underPageBackgroundColor = browser.style.base
-        wv.setValue(false, forKey: "drawsBackground")
+        // Theme colour until a document commits (see didCommit). A window.open child may never commit:
+        // its opener can write straight into the initial document.
+        wv.setValue(configuration != nil, forKey: "drawsBackground")
         webView = wv
         installHandlers(isInternal: false, isTwitch: false)
         observers = [
@@ -531,6 +533,9 @@ final class Tab: NSObject, WKNavigationDelegate, WKUIDelegate {
     }
 
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        // Pages that set no background expect the browser's canvas: white, or dark if they opt into
+        // color-scheme dark. Without it their dark text lands on the theme.
+        webView.setValue(true, forKey: "drawsBackground")
         // The old document's frames are gone; the new one's report again once their media plays.
         mediaFrames = [:]
         owner.endPageFullscreen(of: self, tellPage: false)
