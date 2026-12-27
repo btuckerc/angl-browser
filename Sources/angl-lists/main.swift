@@ -58,7 +58,7 @@ struct AnglLists {
         let start = Date()
         var failures = 0
         for chunk in manifest.chunks {
-            let content = try String(contentsOf: directory.appendingPathComponent(chunk.file), encoding: .utf8)
+            let content = try FilterListManifest.encodedRules(of: chunk, in: directory)
             do {
                 _ = try await store.compileContentRuleList(forIdentifier: chunk.id, encodedContentRuleList: content)
                 print("\(chunk.id): ok (\(chunk.rules) rules)")

@@ -107,6 +107,19 @@ final class FilterListConverterTests: XCTestCase {
         FilterListConverter.removeUnfinishedLists(in: dir.appendingPathComponent("missing"), before: Date())
     }
 
+    func testChunksReadBackCompressedAndPlain() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let rules = String(repeating: #"[{"trigger":{"url-filter":"ü"}}]"#, count: 500)
+        try Data(rules.utf8).write(to: dir.appendingPathComponent("a.json"))
+        try (Data(rules.utf8) as NSData).compressed(using: .lzfse).write(to: dir.appendingPathComponent("b.json.lzfse"))
+        for file in ["a.json", "b.json.lzfse"] {
+            XCTAssertEqual(try FilterListManifest.encodedRules(of: .init(id: "x", file: file, rules: 1), in: dir), rules)
+        }
+        XCTAssertThrowsError(try FilterListManifest.encodedRules(of: .init(id: "x", file: "c.json", rules: 1), in: dir))
+    }
+
     func testRuleListIdentifierHashesContentDeterministically() {
         let a = FilterListConverter.ruleListIdentifier(prefix: "angl-fonts", encoded: FilterListConverter.fontBlockList())
         let b = FilterListConverter.ruleListIdentifier(prefix: "angl-fonts", encoded: FilterListConverter.fontBlockList())

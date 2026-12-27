@@ -23,7 +23,7 @@ enum ListWorker {
                 guard let m = try JSONFile.read(FilterListManifest.self, from: dir.appendingPathComponent("manifest.json")),
                       let store = WKContentRuleListStore.default() else { throw Failure.noManifest }
                 for chunk in m.chunks where (try? await store.contentRuleList(forIdentifier: chunk.id)) == nil {
-                    let json = try String(contentsOf: dir.appendingPathComponent(chunk.file), encoding: .utf8)
+                    let json = try FilterListManifest.encodedRules(of: chunk, in: dir)
                     do {
                         _ = try await store.compileContentRuleList(forIdentifier: chunk.id, encodedContentRuleList: json)
                     } catch {

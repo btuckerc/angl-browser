@@ -169,6 +169,7 @@ public struct FilterListManifest: Codable, Sendable {
     public var chunks: [Chunk]
     public var advancedRules: Int
     public var conversionSeconds: Double
+    /// The rules as text, no longer kept; older builds expect the name.
     public var advancedRulesFile: String
     public var advancedStorageFile: String
     public var advancedIndexFile: String
@@ -176,6 +177,13 @@ public struct FilterListManifest: Codable, Sendable {
     public var sources: [String]?
     /// Names of enabled lists whose download failed; the build used the rest.
     public var failed: [String]?
+
+    /// A chunk's rules as WebKit compiles them. Builds from before compression have plain JSON.
+    public static func encodedRules(of chunk: Chunk, in dir: URL) throws -> String {
+        let data = try Data(contentsOf: dir.appendingPathComponent(chunk.file))
+        guard chunk.file.hasSuffix(".lzfse") else { return String(decoding: data, as: UTF8.self) }
+        return String(decoding: try (data as NSData).decompressed(using: .lzfse) as Data, as: UTF8.self)
+    }
 
     /// What a manifest for these settings must have been built from.
     public static func sources(for lists: [FilterList]) -> [String] { lists.filter(\.enabled).map(\.url) }
@@ -222,8 +230,9 @@ public struct FilterListManifest: Codable, Sendable {
         for (content, count) in zip(output.chunks, output.counts) {
             let digest = SHA256.hash(data: Data(content.utf8)).map { String(format: "%02x", $0) }.joined()
             let id = "angl-" + String(digest.prefix(12))
-            let filename = "\(id).json"
-            try content.write(to: dir.appendingPathComponent(filename), atomically: true, encoding: .utf8)
+            // Tens of MB of JSON that is only read to compile it. Compressed, it is two.
+            let filename = "\(id).json.lzfse"
+            try (Data(content.utf8) as NSData).compressed(using: .lzfse).write(to: dir.appendingPathComponent(filename), options: .atomic)
             chunks.append(Chunk(id: id, file: filename, rules: count))
         }
         // Content-hashed advanced files keep any active older generation immutable until the new
@@ -232,12 +241,8 @@ public struct FilterListManifest: Codable, Sendable {
         let advancedRulesFile = "\(advancedPrefix).rules"
         let advancedStorageFile = "\(advancedPrefix).storage"
         let advancedIndexFile = "\(advancedPrefix).index"
-        let rulesURL = dir.appendingPathComponent(advancedRulesFile)
         let storageURL = dir.appendingPathComponent(advancedStorageFile)
         let indexURL = dir.appendingPathComponent(advancedIndexFile)
-        if !FileManager.default.fileExists(atPath: rulesURL.path) {
-            try output.advancedRulesText.write(to: rulesURL, atomically: true, encoding: .utf8)
-        }
         if !FileManager.default.fileExists(atPath: storageURL.path) || !FileManager.default.fileExists(atPath: indexURL.path) {
             let tmpStorage = dir.appendingPathComponent(".\(advancedStorageFile).tmp-\(UUID().uuidString)")
             let tmpIndex = dir.appendingPathComponent(".\(advancedIndexFile).tmp-\(UUID().uuidString)")
@@ -272,15 +277,15 @@ public struct FilterListManifest: Codable, Sendable {
 
         // Retain the new generation plus the immediately preceding generation (in case a running
         // browser is still using it while chunks compile); prune any older artifacts.
-        var retained = Set(chunks.map(\.file)).union([advancedRulesFile, advancedStorageFile, advancedIndexFile])
+        var retained = Set(chunks.map(\.file)).union([advancedStorageFile, advancedIndexFile])
         if let prev = previousManifest {
             retained.formUnion(prev.chunks.map(\.file))
-            retained.formUnion([prev.advancedRulesFile, prev.advancedStorageFile, prev.advancedIndexFile])
+            retained.formUnion([prev.advancedStorageFile, prev.advancedIndexFile])
         }
         let existingFiles = (try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []
         for file in existingFiles {
             let name = file.lastPathComponent
-            let isChunk = name.hasPrefix("angl-") && file.pathExtension == "json"
+            let isChunk = name.hasPrefix("angl-") && ["json", "lzfse"].contains(file.pathExtension)
             let isAdvanced = name.hasPrefix("advanced") && ["rules", "storage", "index"].contains(file.pathExtension)
             if (isChunk || isAdvanced) && !retained.contains(name) {
                 try? FileManager.default.removeItem(at: file)
