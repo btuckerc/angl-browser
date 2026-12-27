@@ -70,6 +70,13 @@ public struct WorkspaceConfig: Codable, Equatable, Sendable {
         return workspaces.first { $0.id != current && $0.rules.contains(where: { $0.matches(url) }) }
     }
 
+    /// Adds what `current` has that an editor holding this config was never told of (`known`): Spaces and
+    /// containers made since it opened aren't ones it deleted.
+    public mutating func keepNew(from current: WorkspaceConfig, known: Set<UUID>) {
+        containers += current.containers.filter { !known.contains($0.id) && container($0.id) == nil }
+        workspaces += current.workspaces.filter { !known.contains($0.id) && workspace($0.id) == nil }
+    }
+
     /// Invariants: at least one container and workspace; every workspace points at a real container.
     public mutating func repair(theme: Theme = Theme()) {
         if containers.isEmpty { containers = WorkspaceConfig.initial(theme: theme).containers }

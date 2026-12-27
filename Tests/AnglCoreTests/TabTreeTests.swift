@@ -195,5 +195,9 @@ final class TabTreeTests: XCTestCase {
         XCTAssertEqual(kept.nodes.map(\.title), ["a"])
         XCTAssertFalse(saved.removing(containers: [secret, plain], spaceContainer: plain).hasPages)
         XCTAssertEqual(saved.removing(containers: [], spaceContainer: plain), saved)
+        // A container that no longer exists: the tab is in its Space's.
+        let gone = saved.naming(onlyContainers: [plain])
+        XCTAssertFalse(gone.removing(containers: [plain], spaceContainer: plain).hasPages)
+        XCTAssertEqual(saved.naming(onlyContainers: [secret]), saved)
     }
 }

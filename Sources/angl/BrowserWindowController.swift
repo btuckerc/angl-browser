@@ -248,7 +248,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         let node = TabNode.tab(url)
         tree.insert(node)
         let t = tab(node)
-        if activate { self.activate(t) } else if url != nil { t.load() }
+        if activate { self.activate(t) } else if url != nil { t.openedByClick = true; t.load() }
         sidebar.reload()
         browser.markSessionDirty()
         return t
@@ -265,10 +265,10 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
     /// A tab opened from `parent` becomes its last child (window.open, Cmd-click, context menu).
     @discardableResult
     func openChild(of parent: Tab, url: URL?, configuration: WKWebViewConfiguration?, activate: Bool,
-                   containerID: UUID? = nil, inheritsContainer: Bool = true) -> Tab {
+                   containerID: UUID? = nil) -> Tab {
         // A peek has no row to put children under: opening one in front keeps it as a tab first.
         if activate, peek?.tab === parent { keepPeek() }
-        let node = TabNode.tab(url, containerID: containerID ?? (inheritsContainer ? parent.node.containerID : nil))
+        let node = TabNode.tab(url, containerID: containerID ?? parent.node.containerID)
         let parent = peek.map { $0.tab === parent ? tab($0.under) : parent } ?? parent
         let ws = workspaceID(of: parent.node) ?? workspaceID
         let t = treeFor(ws)
@@ -279,6 +279,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         if let configuration {
             child.makeWebView(configuration: configuration)
         } else if let url, !activate {
+            child.openedByClick = true
             child.navigate(url)
         }
         if activate { self.activate(child) }
@@ -289,9 +290,8 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
 
     @discardableResult
     func openChild(of parent: Tab, url: URL, containerID: UUID) -> Tab {
-        let ws = workspaceID(of: parent.node).flatMap { browser.workspaces.workspace($0) } ?? workspace
-        return openChild(of: parent, url: url, configuration: nil, activate: false,
-                         containerID: containerID == ws.containerID ? nil : containerID, inheritsContainer: false)
+        // Kept even when it is the Space's own: a chosen container also stops URL rules from moving the tab.
+        openChild(of: parent, url: url, configuration: nil, activate: false, containerID: containerID)
     }
 
     func activate(_ t: Tab) {
@@ -438,6 +438,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         if let t = peek?.tab, t.isWaiting { t.answerWaiting(true) }
         // An already loaded tab won't emit a new navigation event on activation.
         if !paletteMode { navBar.update() }
+        if little { littleBar.update() }
         updateWindowTitle()
     }
 
@@ -485,17 +486,25 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
     func close(_ nodes: [TabNode], subtree: Bool, ask: Bool = false, remember: Bool = true, showing preferred: TabNode? = nil) {
         guard let ws = nodes.lazy.compactMap({ self.workspaceID(of: $0) }).first else { return }
         let tr = treeFor(ws)
-        var subtree = subtree
         var tops = nodes.filter { n in workspaceID(of: n) == ws && !(subtree && nodes.contains { $0.isAncestor(of: n) }) }
         var gone = subtree ? tops.flatMap(\.subtree) : tops
         if ask {
             let asking = gone.compactMap { n in tabs[n.id].flatMap { $0.mayCloseNow() ? nil : $0 } }
             if let first = asking.first {
                 // A page out of view may be suspended: it has to be shown to answer.
-                if !isShown(first) { activate(first) }
+                // What it was already waiting to say goes unsaid: it is being closed.
+                if !isShown(first) { first.answerWaiting(false); activate(first) }
+                func asks(_ n: TabNode) -> Bool { n.subtree.contains { x in asking.contains { $0.node === x } } }
+                if subtree {
+                    // The rest closes around them: whole branches together, and the folders they are in stay.
+                    let whole = gone.filter { n in !asks(n) && !gone.contains { $0 === n.parent && !asks($0) } }
+                    let single = gone.filter { n in asks(n) && !n.isFolder && !asking.contains { $0.node === n } }
+                    close(whole, subtree: true, remember: remember)
+                    close(single, subtree: false, remember: remember)
+                    return
+                }
                 gone.removeAll { n in asking.contains { $0.node === n } }
                 tops = gone
-                subtree = false
             }
         }
         guard !gone.isEmpty else { return }
@@ -937,6 +946,9 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
                 if let url { t.navigate(url) }
             }
         }
+        // A tab that left can't stay in this window's player, and takes its sharing bar along.
+        sidebar.player.update()
+        if let shared = AgentShare.shared.tab { AgentShare.shared.changed(shared) }
         if wasActive {
             active = nil
             if let next { activate(tab(next)) }

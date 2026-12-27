@@ -318,6 +318,20 @@ public struct SavedTree: Codable, Equatable, Sendable {
         return t
     }
 
+    /// Tabs whose own container isn't one of `known` are in their Space's, so say so.
+    public func naming(onlyContainers known: Set<UUID>) -> SavedTree {
+        func fix(_ n: SavedNode) -> SavedNode {
+            var n = n
+            if let c = n.containerID, !known.contains(c) { n.containerID = nil }
+            n.children = n.children?.map(fix)
+            return n
+        }
+        var t = self
+        t.pinned = pinned.map(fix)
+        t.nodes = nodes.map(fix)
+        return t
+    }
+
     /// Without the tabs in `containers`; their children take their place. `spaceContainer` is where tabs
     /// without a container of their own are.
     public func removing(containers: Set<UUID>, spaceContainer: UUID?) -> SavedTree {

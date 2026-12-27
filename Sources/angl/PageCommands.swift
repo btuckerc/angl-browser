@@ -140,7 +140,10 @@ enum PageCommands {
             return try workspacesReply()
         case "workspaces.set":
             let data = try JSONSerialization.data(withJSONObject: args)
-            let cfg = try JSONFile.decoder().decode(WorkspaceConfig.self, from: data)
+            var cfg = try JSONFile.decoder().decode(WorkspaceConfig.self, from: data)
+            if let known = args["known"] as? [String] {
+                cfg.keepNew(from: b.workspaces, known: Set(known.compactMap(UUID.init(uuidString:))))
+            }
             b.setWorkspaces(cfg)
             return try workspacesReply()
         case "containers.clearData":

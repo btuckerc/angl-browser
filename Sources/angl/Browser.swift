@@ -217,7 +217,10 @@ final class Browser {
 
     func windowClosed(_ saved: SavedWindow) {
         guard saved.trees.contains(where: \.hasPages) else { return }
-        closedWindows = closedWindows.suffix(9) + [ClosedWindow(
+        var saved = saved
+        let known = Set(workspaces.containers.map(\.id))
+        saved.trees = saved.trees.map { $0.naming(onlyContainers: known) }
+        closedWindows = closedWindows.suffix(49) + [ClosedWindow(
             date: Date(), window: saved,
             spaces: Dictionary(workspaces.workspaces.map { ($0.id, $0.containerID) }) { a, _ in a },
             cleared: Set(workspaces.containers.filter(\.clearOnQuit).map(\.id)))]
@@ -241,7 +244,8 @@ final class Browser {
 
     /// nil: all of them.
     func forgetClosedWindows(since: Date? = nil) {
-        closedWindows.removeAll { $0.date >= since ?? .distantPast }
+        // The file keeps whole seconds.
+        closedWindows.removeAll { $0.date.addingTimeInterval(1) > since ?? .distantPast }
         saveClosedWindows()
     }
 

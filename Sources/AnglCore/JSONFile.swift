@@ -28,7 +28,10 @@ public enum JSONFile {
         stamp.locale = Locale(identifier: "en_US_POSIX")
         stamp.dateFormat = "yyyy-MM-dd-HHmmss"
         let name = "\(url.deletingPathExtension().lastPathComponent).unreadable-\(stamp.string(from: now)).\(url.pathExtension)"
-        do { try FileManager.default.moveItem(at: url, to: url.deletingLastPathComponent().appendingPathComponent(name)) } catch { return nil }
+        let kept = url.deletingLastPathComponent().appendingPathComponent(name), fm = FileManager.default
+        do { try fm.moveItem(at: url, to: kept) } catch {
+            do { try fm.copyItem(at: url, to: kept) } catch { return nil }
+        }
         return name
     }
 

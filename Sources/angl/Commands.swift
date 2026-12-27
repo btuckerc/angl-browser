@@ -529,7 +529,7 @@ enum Commands {
 
         lay(.tabs, [
             .ids(["tab.next", "tab.prev", "tab.nextAlt", "tab.prevAlt", "tab.parent", "tab.child"]),
-            .ids(["tab.pin", "tab.mute", "tab.pip", "tab.duplicate", "tab.rename", "tab.moveWindow", "handoff.last"]),
+            .ids(["tab.pin", "tab.mute", "tab.pip", "tab.duplicate", "tab.rename", "tab.moveWindow", "handoff.last", "tab.share"]),
             .ids(["split.toggle", "split.left", "split.right"]),
             .ids(["tab.closeDuplicates", "tab.unload"]),
             .ids(["sidebar.focus"]),
@@ -562,7 +562,7 @@ enum Commands {
     /// Other words people look for a command by.
     private static let synonyms: [String: String] = [
         "tab.unload": "memory sleep suspend discard", "site.hide": "zap block remove cosmetic", "page.image": "screenshot capture full page png",
-        "tab.pip": "video popout", "passwords.fill": "password autofill", "site.blocker": "ads adblock trackers", "view.corners": "radius square",
+        "tab.pip": "video popout", "tab.share": "ai mcp claude codex", "passwords.fill": "password autofill", "site.blocker": "ads adblock trackers", "view.corners": "radius square",
         "page.snapshots": "backup session restore", "snapshot.take": "backup session save", "import.arc": "migrate", "import.chrome": "migrate",
         "tab.closeDuplicates": "dedupe", "window.new": "open", "nav.reloadOrigin": "hard refresh cache", "nav.reload": "refresh",
         "view.focus": "zen distraction", "dev.inspector": "devtools developer console", "handoff.last": "chrome safari firefox",
@@ -625,6 +625,7 @@ final class CommandRouter: NSObject, NSMenuItemValidation {
         case "file.open": item.title = w?.peek != nil ? "Open as Tab" : w?.little == true ? "Open in Main Window" : "Open File…"
         case "tab.pin": item.title = w.flatMap { w in w.shownNode.map(w.tree.isPinned) } == true ? "Unpin Tab" : "Pin Tab"
         case "tab.mute": item.title = w?.active?.muted == true ? "Unmute Tab" : "Mute Tab"
+        case "tab.share": item.state = w?.active.map(AgentShare.shared.isSharing) == true ? .on : .off
         case "split.toggle": item.title = w?.isSplit == true ? "Exit Split View" : "Split View…"
         case "view.sidebar": item.title = w?.sidebarHidden == true ? "Show Sidebar" : "Hide Sidebar"
         case "view.focus": item.state = w?.focusMode == true ? .on : .off
@@ -655,9 +656,7 @@ final class CommandRouter: NSObject, NSMenuItemValidation {
         case "site.showHidden": return w?.active?.url.map { Browser.shared?.policy(for: $0).hidden.isEmpty == false } ?? false
         case "page.reader", "page.copyMarkdown": return w?.readablePage != nil
         case "tab.share":
-            let shared = w?.active.map(AgentShare.shared.isSharing) ?? false
-            item.state = shared ? .on : .off
-            return shared || AgentShare.canShare(w?.active)
+            return w?.active.map(AgentShare.shared.isSharing) == true || AgentShare.canShare(w?.active)
         case "split.toggle": return Browser.shared?.settings.tabs.splitView ?? false
         case "split.left", "split.right": return w?.isSplit ?? false
         default: return true

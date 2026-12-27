@@ -339,11 +339,17 @@ final class SidebarView: MaterialView, NSOutlineViewDataSource, NSOutlineViewDel
     }
 
     func outlineView(_ outlineView: NSOutlineView, acceptDrop info: any NSDraggingInfo, item: Any?, childIndex index: Int) -> Bool {
-        let parent = item as? TabNode
+        var parent = item as? TabNode
         if !draggedNodes(info).isEmpty {
-            // Tabs from another window arrive at the end of the tree, so the place dropped at still holds.
+            // Tabs from another window arrive at the end of the tree and can take an empty tab's place,
+            // even that of the one dropped on.
+            let ahead = (parent ?? tree.root).children.prefix(max(0, index))
             let dragged = adoptDragged(info)
+            if let p = parent, tree.node(p.id) !== p { parent = nil }
             var i = index
+            if i != NSOutlineViewDropOnItemIndex {
+                i = ahead.filter { n in (parent ?? tree.root).children.contains { $0 === n } }.count
+            }
             for n in dragged {
                 let container = parent ?? tree.root
                 if i != NSOutlineViewDropOnItemIndex, n.parent === container,

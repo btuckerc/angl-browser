@@ -17,7 +17,8 @@ enum ListWorker {
                 let dir = URL(fileURLWithPath: path, isDirectory: true)
                 if args.count > 1 {
                     let lists = try JSONFile.decoder().decode([FilterList].self, from: Data(args[1].utf8))
-                    _ = try await FilterListManifest.build(lists: lists, into: dir)
+                    _ = try await FilterListManifest.build(lists: lists, into: dir,
+                                                              bundled: Bundle.main.resourceURL?.appendingPathComponent("lists"))
                 }
                 guard let m = try JSONFile.read(FilterListManifest.self, from: dir.appendingPathComponent("manifest.json")),
                       let store = WKContentRuleListStore.default() else { throw Failure.noManifest }

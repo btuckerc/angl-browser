@@ -2,13 +2,21 @@
 let data;
 let saveTimer;
 let controlID = 0;
+// What this page has been told of; the browser keeps anything newer (an import, another window).
+let known = [];
 const palette = ['#55c3e8', '#a6e25f', '#ffdf6b', '#ff8eaf', '#e85b92', '#deddda', '#39545b'];
 
 function save() {
   clearTimeout(saveTimer);
   saveTimer = setTimeout(() => {
-    angl.call('workspaces.set', data).then((reply) => { data = reply; render(); }).catch((error) => toast(error.message));
+    angl.call('workspaces.set', { ...data, known }).then(show).catch((error) => toast(error.message));
   }, 300);
+}
+
+function show(reply) {
+  data = reply;
+  known = [...reply.workspaces, ...reply.containers].map((item) => item.id);
+  render();
 }
 
 function textInput(value, onChange, type = 'text') {
@@ -117,7 +125,7 @@ function render() {
   });
 }
 
-angl.call('workspaces.get', {}).then((reply) => { data = reply; render(); }).catch((error) => toast(error.message));
+angl.call('workspaces.get', {}).then(show).catch((error) => toast(error.message));
 document.querySelector('#addws').addEventListener('click', () => {
   const colors = data.palette?.length ? data.palette : palette;
   const index = data.workspaces.length;

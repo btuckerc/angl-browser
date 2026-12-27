@@ -169,7 +169,13 @@ public struct FilterListManifest: Codable, Sendable {
     /// What a manifest for these settings must have been built from.
     public static func sources(for lists: [FilterList]) -> [String] { lists.filter(\.enabled).map(\.url) }
 
-    public static func build(lists: [FilterList], into dir: URL) async throws -> FilterListManifest {
+    /// A download that can be a list: not empty, and not a web page (a Wi-Fi sign-in, a parked domain).
+    static func isList(_ text: String) -> Bool {
+        text.first { !$0.isWhitespace && $0 != "\u{feff}" }.map { $0 != "<" } ?? false
+    }
+
+    /// `bundled`: the build that came with the app, in use until there is one in `dir`.
+    public static func build(lists: [FilterList], into dir: URL, bundled: URL? = nil) async throws -> FilterListManifest {
         let enabled = lists.filter(\.enabled)
         var downloaded: [(Int, String)] = []
         await withTaskGroup(of: (Int, String?).self) { group in
@@ -179,7 +185,7 @@ public struct FilterListManifest: Codable, Sendable {
                     do {
                         let (data, response) = try await URLSession.shared.data(for: URLRequest(url: url, timeoutInterval: 30))
                         guard (response as? HTTPURLResponse).map({ (200..<300).contains($0.statusCode) }) == true,
-                              let text = String(data: data, encoding: .utf8) else { return (index, nil) }
+                              let text = String(data: data, encoding: .utf8), isList(text) else { return (index, nil) }
                         return (index, text)
                     } catch { return (index, nil) }
                 }
@@ -189,9 +195,11 @@ public struct FilterListManifest: Codable, Sendable {
         guard !downloaded.isEmpty else { throw BuildError.allListsFailed }
         let failed = enabled.indices.filter { i in !downloaded.contains { $0.0 == i } }.map { enabled[$0].name }
         // A build without one of its lists doesn't replace a complete one, until that is two weeks old: the list may be gone.
-        if !failed.isEmpty, let current = try? JSONFile.read(FilterListManifest.self, from: dir.appendingPathComponent("manifest.json")),
-           current.sources == enabled.map(\.url), current.failed?.isEmpty != false,
-           Date().timeIntervalSince(current.generated) < 14 * 86_400 {
+        let complete = [dir, bundled].compactMap { $0 }.contains {
+            guard let m = try? JSONFile.read(FilterListManifest.self, from: $0.appendingPathComponent("manifest.json")) else { return false }
+            return m.sources == enabled.map(\.url) && m.failed?.isEmpty != false && Date().timeIntervalSince(m.generated) < 14 * 86_400
+        }
+        if !failed.isEmpty, complete {
             throw BuildError.someListsFailed(failed)
         }
         let conversionStart = Date()

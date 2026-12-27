@@ -139,4 +139,27 @@ final class ImportAndStateTests: XCTestCase {
         XCTAssertEqual(Set(store.policy(for: URL(string: "https://www2.a.test/")!, defaults: Settings().content).hidden), ["#ad", ".promo"])
         XCTAssertEqual(store.policy(for: URL(string: "https://b.test/")!, defaults: Settings().content).hidden, [])
     }
+
+    func testAnEditorsConfigKeepsWhatItNeverSaw() {
+        let start = WorkspaceConfig.initial()
+        var now = start
+        let jar = Container(name: "Arc", color: "#55c3e8")
+        let old = Workspace(id: UUID(), name: "Old", color: "#55c3e8", containerID: start.containers[0].id)
+        now.containers.append(jar)
+        now.workspaces += [old, Workspace(id: UUID(), name: "Arc", color: "#55c3e8", containerID: jar.id)]
+        var edited = start
+        edited.workspaces[0].name = "Renamed"
+        // It was told of `old` and left it out: deleted there.
+        edited.keepNew(from: now, known: Set([start.workspaces[0].id, start.containers[0].id, old.id]))
+        XCTAssertEqual(edited.workspaces.map(\.name), ["Renamed", "Arc"])
+        XCTAssertEqual(edited.containers.count, 2)
+    }
+
+    func testAnEmptyAnswerOrAWebPageIsNoBlockList() {
+        XCTAssertFalse(FilterListManifest.isList(""))
+        XCTAssertFalse(FilterListManifest.isList(" \n"))
+        XCTAssertFalse(FilterListManifest.isList("\n<!DOCTYPE html><html>"))
+        XCTAssertTrue(FilterListManifest.isList("[Adblock Plus 2.0]\n||ads.test^"))
+        XCTAssertTrue(FilterListManifest.isList("! Title: x"))
+    }
 }

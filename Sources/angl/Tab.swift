@@ -38,6 +38,8 @@ final class Tab: NSObject, WKNavigationDelegate, WKUIDelegate {
     fileprivate(set) var contextSelection = ""
     /// The tab this one was opened in front of. Closing it goes back there, until another tab is shown.
     var opener: UUID?
+    /// Opened in the background for a link that was clicked, rather than restored or loaded with others.
+    var openedByClick = false
     /// The load showing angl's own error page, and whether that page is the one on screen: it stands at
     /// the failed address but is neither a visit nor that page's title.
     private var errorNavigation: WKNavigation?
@@ -620,7 +622,8 @@ final class Tab: NSObject, WKNavigationDelegate, WKUIDelegate {
                 if answer.remember, let site {
                     browser.updateSite(site) { $0.apps = ($0.apps ?? [:]).merging([scheme: answer.allow]) { $1 } }
                 }
-                guard answer.allow, webView != nil else { return }
+                // The answer can come after another tab was opened.
+                guard answer.allow, webView != nil, inFront else { return }
             }
         }
         NSWorkspace.shared.open(url)
@@ -628,10 +631,11 @@ final class Tab: NSObject, WKNavigationDelegate, WKUIDelegate {
     private var askingForApp = false
 
     /// Starting another app takes the screen over, so a page can do it only from the tab being looked at.
-    /// A tab with no page yet was just opened by a click, on the link it is about to follow.
+    /// A background tab just opened for a clicked link may too, on that link.
     private func mayLeave(_ page: WKWebView) -> Bool {
-        page.backForwardList.currentItem == nil || (owner.active === self && NSApp.isActive && browser.frontWindow === owner)
+        inFront || (openedByClick && page.backForwardList.currentItem == nil)
     }
+    private var inFront: Bool { owner.active === self && NSApp.isActive && browser.frontWindow === owner }
 
     /// A real click or key press, not one the page's script made up.
     private static func byUser(_ action: WKNavigationAction) -> Bool {
