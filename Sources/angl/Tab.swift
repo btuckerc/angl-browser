@@ -766,6 +766,8 @@ private final class WeakScriptHandler: NSObject, WKScriptMessageHandler {
 @MainActor
 final class AnglWebView: WKWebView {
     weak var tab: Tab?
+    /// The reader is opening or closing.
+    var isReading = false
     /// Split view: a click in a pane focuses it.
     var onPaneFocus: (() -> Void)?
 

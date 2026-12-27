@@ -1,0 +1,7 @@
+/// A page as Markdown.
+Package {
+    name: "markdown"
+    entry: "markdown.main"
+    caps: [.Stdio]
+    deps: [Dep { name: "extract" }, Dep { name: "html", source: .Git { url: "https://github.com/context-dot-dev/blood-browser.git", rev: "7de0bf2d81da4c5505af7010505c4ca4ab850599", path: "pkg/html" } }]
+}

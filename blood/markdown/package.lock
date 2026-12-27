@@ -1,0 +1,57 @@
+Lock {
+  deps: [
+    LockedDep {
+      name: "base"
+      url: "https://github.com/context-dot-dev/blood-browser.git"
+      version: "0.1.0"
+      commit: "7de0bf2d81da4c5505af7010505c4ca4ab850599"
+      hash: "blake3:58530ad74ee12ed02b400a6376ae65f0fc3baf9a596c73d1a2b932f2b913d623"
+      path: "pkg/base"
+    }
+    LockedDep {
+      name: "css"
+      url: "https://github.com/context-dot-dev/blood-browser.git"
+      version: "0.1.0"
+      commit: "7de0bf2d81da4c5505af7010505c4ca4ab850599"
+      hash: "blake3:773669a8c906254fdb1c4c0dbef9df1270b12fadcfa194b2a5d96669640fd179"
+      path: "pkg/css"
+      deps: ["base", "dom"]
+    }
+    LockedDep {
+      name: "dom"
+      url: "https://github.com/context-dot-dev/blood-browser.git"
+      version: "0.1.0"
+      commit: "7de0bf2d81da4c5505af7010505c4ca4ab850599"
+      hash: "blake3:46abc810c1c16ce60ef9c23d1ee9608b56ad8f46137285044a71ccb051896f4d"
+      path: "pkg/dom"
+      deps: ["base"]
+    }
+    LockedDep {
+      name: "html"
+      url: "https://github.com/context-dot-dev/blood-browser.git"
+      version: "0.1.0"
+      commit: "7de0bf2d81da4c5505af7010505c4ca4ab850599"
+      hash: "blake3:8b14d12867d01599b6053191a8ab9f344a5ed7d5be45ef91118299e8b4423542"
+      path: "pkg/html"
+      deps: ["base", "dom", "xml"]
+    }
+    LockedDep {
+      name: "regex"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      ref: "refs/tags/v0.0.24"
+      commit: "41b020de0f8213cccfbd1d538d937ca0eb4b9c1a"
+      hash: "blake3:e872fa29f55fc1729be6d6f2e55ee4ea6b66c0b7a0e097bbde3ee8ccb839b60d"
+      path: "pkg/regex"
+    }
+    LockedDep {
+      name: "xml"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      ref: "refs/tags/v0.0.24"
+      commit: "41b020de0f8213cccfbd1d538d937ca0eb4b9c1a"
+      hash: "blake3:d58d0c2b36e1df8e3498c151b0ec8464c39fba5f8e1ee25e1fbb2860a5a1f815"
+      path: "pkg/xml"
+    }
+  ]
+}

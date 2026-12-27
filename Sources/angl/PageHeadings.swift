@@ -21,7 +21,7 @@ enum PageHeadings {
     // Recheck both ordinal and title when the user picks a row. A dynamic page may have
     // changed under the palette, and repeated section names are common.
     private static let script = #"""
-        const nodes = document.querySelectorAll('h1,h2,h3,h4,h5,h6,[role="heading"]');
+        const nodes = (globalThis.__anglReader?.root ?? document).querySelectorAll('h1,h2,h3,h4,h5,h6,[role="heading"]');
         const label = node => {
             if (!node || node.closest('[hidden],[aria-hidden="true"]') || !node.getClientRects().length ||
                 getComputedStyle(node).visibility !== 'visible') return '';

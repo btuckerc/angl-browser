@@ -1,0 +1,23 @@
+/// The article of a page as Markdown. Stdin: "reader", "page" or "selection", a line feed, the page's
+/// address, a line feed and its HTML, in UTF-8. `Stdio` is all it may use, so a page can't
+/// reach a file or the network through it.
+namespace markdown
+
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let input = std.sys.Stdio.read_all_bytes(33_554_432)?
+    let bytes = input.view_of()
+    let a = line_end(bytes) ?? return 2
+    let rest = bytes[a + 1..]
+    let b = line_end(rest) ?? return 2
+    let mode = html.decode(bytes[..a], "utf-8")
+    let doc = html.parse(rest[b + 1..], html.Options { charset: "utf-8" })
+    // The reader's renderer has no footnotes; there they stay links within the page.
+    let options = extract.Options { base_url: html.decode(rest[..b], "utf-8"), main_only: mode != "selection", notes: mode != "reader" }
+    std.sys.Stdio.write_out(extract.markdown(doc, .None, options))?
+    0
+}
+
+priv fn line_end(bytes: [u8]) -> Option<u64> {
+    for i in 0..bytes.len() { if bytes[i] == '\n' { return .Some(i) } }
+    .None
+}

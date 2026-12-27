@@ -37,7 +37,7 @@ The [user guide](docs/guide.md) covers Spaces, separate logins, passwords, site 
 
 ## Build from source
 
-Install Xcode 27 and [rustup](https://rustup.rs) for the Bitwarden bridge.
+Install Xcode 27, [rustup](https://rustup.rs) for the Bitwarden bridge and [Blood](https://blood-lang.org) 0.0.24 for Reader.
 
 ```sh
 git clone https://github.com/btuckerc/angl-browser.git

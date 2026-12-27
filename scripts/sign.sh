@@ -8,7 +8,10 @@ app="$(cd "$(dirname "$2")" && pwd)/$(basename "$2")"
 entitlements="$(cd "$(dirname "$0")/../packaging" && pwd)/angl.entitlements"
 timestamp=--timestamp=none
 if [ -n "${ANGL_RELEASE:-}" ]; then timestamp=--timestamp; fi
-args=(/usr/bin/codesign --force "$timestamp" --options runtime --entitlements "$entitlements" --sign "$identity" "$app")
+# The app's signature seals its helpers, so they are signed first, without the app's entitlements.
+sign='for tool in "$4"/Contents/Helpers/*; do /usr/bin/codesign --force "$1" --options runtime --sign "$3" "$tool" || exit 1; done
+exec /usr/bin/codesign --force "$1" --options runtime --entitlements "$2" --sign "$3" "$4"'
+args=(/bin/bash -c "$sign" sign "$timestamp" "$entitlements" "$identity" "$app")
 
 if [ -z "${SSH_CONNECTION:-}" ]; then
   "${args[@]}"

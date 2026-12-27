@@ -1,0 +1,15 @@
+/// Content out of a document: Markdown, text, links, metadata and selector-driven extraction.
+/// From Blood Browser (LICENSE beside this file), without its unused `layout` dependency, which
+/// Blood 0.0.24 refuses outside the browser's own workspace.
+Package {
+    name: "extract"
+    caps: []
+    deps: [
+        Dep { name: "base", source: .Git { url: "https://github.com/context-dot-dev/blood-browser.git", rev: "7de0bf2d81da4c5505af7010505c4ca4ab850599", path: "pkg/base" } }
+        Dep { name: "dom", source: .Git { url: "https://github.com/context-dot-dev/blood-browser.git", rev: "7de0bf2d81da4c5505af7010505c4ca4ab850599", path: "pkg/dom" } }
+        Dep { name: "css", source: .Git { url: "https://github.com/context-dot-dev/blood-browser.git", rev: "7de0bf2d81da4c5505af7010505c4ca4ab850599", path: "pkg/css" } }
+        Dep { name: "html", source: .Git { url: "https://github.com/context-dot-dev/blood-browser.git", rev: "7de0bf2d81da4c5505af7010505c4ca4ab850599", path: "pkg/html" } }
+        Dep { name: "regex", source: .Blood }
+    ]
+    test_caps: [.Fs, .Stdio, .Clock, .Env]
+}

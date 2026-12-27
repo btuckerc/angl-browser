@@ -39,6 +39,12 @@
   the tab. Option-click it to mute other tabs playing audio in this window.
 - **Jump to Heading** (⇧⌘F) lets you search the first 500 visible headings in the main
   document. Press Return to scroll there. angl reads the headings only when you ask.
+- **Reader** (⌥⌘R) shows a page's article alone, in angl's colours and font, with its tables, code and
+  formulas. Esc, *Show Original* or ⌥⌘R brings the page back where you left it. Find, zoom, print and
+  Jump to Heading work on the article. It also renders Markdown files (`.md` served as text), with
+  their pictures as links so that opening one contacts nobody else.
+- **Copy Page as Markdown** (⌘K, Edit menu) copies the article with absolute links and footnotes. With text
+  selected it copies the selection.
 - **Print** (⌘P) opens the macOS print sheet for the active page, including Save as PDF.
 - **Bookmarks** (⌘D) come up in the palette (`b ` searches only them). Right-click a
   bookmark there or in Favorites to open it in a new tab, window or split, copy the link,
@@ -233,6 +239,9 @@ Profiles are separate instances: `open -na angl --args --profile NAME`.
 
 - Passkeys are Bitwarden's only: iCloud Keychain passkeys, phone (QR) sign-in and hardware
   security keys need an entitlement Apple grants browsers on request.
+- Reader and Copy Page as Markdown see the main document only: frames, video and form contents are left
+  out. On pages that aren't articles they may choose too much or too little; select text to copy
+  exactly that.
 - No extensions. Find has no match count. Volume only attenuates, and only the page's
   audio/video elements (not WebAudio or detached `Audio()` objects); mute covers everything.
 - Night audio covers Media Source video with one audio stream at 1× speed. Other media
@@ -264,6 +273,12 @@ Profiles are separate instances: `open -na angl --args --profile NAME`.
 assembles `build/angl.app`, signs it with hardened runtime (`ANGL_SIGN_IDENTITY`, default the
 maintainer's Developer ID) and with `--install` replaces `/Applications/angl.app`.
 
+`scripts/blood.sh` builds the two [Blood](https://blood-lang.org) programs behind Reader and Copy Page as Markdown
+(`blood/` → `Contents/Helpers`). `angl-markdown` finds the article in a page's HTML with Blood Browser's
+extractor; `angl-article` turns Markdown into HTML with Blood's `md` package. They can use only
+standard input and output, which the compiler checks, and angl runs each page through a new process in a sandbox
+without files or network. `reader.js` then builds the article from a short list of tags.
+
 Converting and compiling the lists into WebKit content rules (on first launch after they change,
 and on every list update) runs in a short-lived `angl --lists` child process, so its several
 hundred MB peak never lands in the browser's own footprint.
@@ -285,6 +300,9 @@ The original interface was inspired by dacctal’s LibreWolf setup with Sidebery
 
 The blocker uses AdGuard SafariConverterLib and vendors AdGuard Scriptlets, both GPLv3
 (licences and notices in `Resources/web/inject/*.LICENSE`, `*.NOTICE`), so angl builds are GPLv3.
+Reader's extractor (`blood/markdown/extract`) comes from [Blood Browser](https://github.com/context-dot-dev/blood-browser)
+by Context.dev, whose `html`, `css`, `dom` and `base` packages it builds on, all under the MIT licence, as is Blood itself (`blood-browser.LICENSE`, `blood.LICENSE` and `blood.NOTICE` in
+`Resources/web/inject`).
 The Bitwarden bridge links the Bitwarden SDK crates under their GPL-3.0 option
 (`GPL-3.0-only OR LicenseRef-Bitwarden-SDK`); the build sets `bitwarden_ensure_non_commercial`,
 which makes any crate without the GPL option a compile error.

@@ -1,0 +1,23 @@
+/* !important, as the page's own rules for the host win otherwise. After the theme's variables, which PageReader.swift moves from :root to :host. */
+:host { all: initial !important; display: block !important; box-sizing: border-box !important; min-height: 100vh !important; padding: 56px 24px 96px !important; background: var(--bg-base) !important; color: var(--fg-primary) !important; font: 18px/1.65 var(--font-ui) !important; overflow-wrap: break-word !important; -webkit-text-size-adjust: 100% !important; }
+article, button { display: block; max-width: 680px; margin: 0 auto; }
+button { width: 100%; margin-bottom: 20px; padding: 0; border: 0; background: none; color: var(--fg-secondary); font: 13px var(--font-ui); text-align: start; cursor: default; }
+button:hover { color: var(--accent); }
+h1, h2, h3, h4, h5, h6 { margin: 1.8em 0 .5em; line-height: 1.25; text-wrap: balance; }
+h1 { margin-top: .6em; font-size: 34px; }
+h2 { font-size: 25px; }
+h3 { font-size: 21px; }
+h4, h5, h6 { font-size: 18px; }
+p, ul, ol, blockquote, pre, table { margin: 0 0 1.1em; }
+li > ul, li > ol { margin-bottom: 0; }
+a { color: var(--accent); text-underline-offset: 2px; }
+img { max-width: 100%; height: auto; border-radius: var(--radius); }
+blockquote { padding-inline-start: 18px; border-inline-start: 3px solid var(--border); color: var(--fg-secondary); }
+code, kbd { font-family: var(--font-mono); font-size: .86em; background: var(--bg-raised); border-radius: 4px; padding: .12em .32em; }
+pre { padding: 14px 16px; background: var(--bg-raised); border-radius: var(--radius); overflow-x: auto; direction: ltr; text-align: left; line-height: 1.5; }
+pre code { padding: 0; background: none; }
+table { display: block; overflow-x: auto; border-collapse: collapse; font-size: 15px; }
+th, td { padding: 6px 12px; border: 1px solid var(--border); text-align: start; vertical-align: top; }
+hr { margin: 2em 0; border: 0; border-top: 1px solid var(--border); }
+sub, sup { line-height: 0; }
+@media print { :host { padding: 0 !important; } button { display: none; } }

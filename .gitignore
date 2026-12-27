@@ -3,3 +3,4 @@ build/
 .swiftpm/
 Resources/lists/
 __pycache__/
+.blood/

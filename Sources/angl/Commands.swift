@@ -171,6 +171,7 @@ enum Commands {
 
             Command("find", "Find…", .edit, "cmd+f") { $0?.showFind() },
             Command("page.headings", "Jump to Heading…", .edit, "cmd+shift+f") { $0?.jumpToHeading() },
+            Command("page.copyMarkdown", "Copy Page as Markdown", .edit) { $0?.copyPageMarkdown() },
             Command("find.next", "Find Next", .edit, "cmd+g") { $0?.findNext(backwards: false) },
             Command("find.prev", "Find Previous", .edit, "cmd+shift+g") { $0?.findNext(backwards: true) },
             Command("nav.copyURL", "Copy Clean URL", .edit, "cmd+shift+c") { $0?.copyCleanURL() },
@@ -206,6 +207,7 @@ enum Commands {
             Command("view.zoomIn", "Zoom In", .view, "cmd+=") { $0?.zoom(by: 0.1) },
             Command("view.zoomOut", "Zoom Out", .view, "cmd+-") { $0?.zoom(by: -0.1) },
             Command("view.zoomReset", "Actual Size", .view, "cmd+0") { $0?.zoom(by: nil) },
+            Command("page.reader", "Toggle Reader", .view, "cmd+opt+r") { $0?.toggleReader() },
             Command("site.panel", "Site Settings…", .view, "cmd+shift+i") { $0?.showSitePanel() },
             Command("site.js", "Toggle JavaScript for Site", .view, "cmd+shift+j") { w in
                 w?.changeSite { p, o in o.javascript = !p.javascript }
@@ -485,6 +487,7 @@ final class CommandRouter: NSObject, NSMenuItemValidation {
         case "find.next", "find.prev": return w?.findVisible ?? false
         case "tab.reopen": return w?.canReopen ?? false
         case "page.print", "page.headings": return w?.active?.webView != nil
+        case "page.reader", "page.copyMarkdown": return w?.readablePage != nil
         case "split.toggle": return Browser.shared?.settings.tabs.splitView ?? false
         case "split.left", "split.right": return w?.isSplit ?? false
         default: return true

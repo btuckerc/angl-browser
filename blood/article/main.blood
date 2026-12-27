@@ -1,0 +1,11 @@
+/// Markdown on stdin as HTML on stdout. It may hold any tag the Markdown does: `reader.js` keeps
+/// only the ones it knows.
+namespace article
+
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let input = std.sys.Stdio.read_all_bytes(33_554_432)?
+    let options = md.Options.gfm()
+    options.unsafe_html = true
+    std.sys.Stdio.write_out(md.to_html_with(input.into_str_lossy(), options))?
+    0
+}

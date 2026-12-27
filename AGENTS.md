@@ -13,6 +13,9 @@
 - From nous, `scripts/mac CMD` syncs the working tree to
   `~/Library/Caches/angl-build/main` on the Mac and runs CMD there. Keep sources stable
   during sync. Distinct `-d NAME` directories isolate builds and core tests only on the Mac.
+- Reader's tests need its Blood tools: run `scripts/mac -d NAME scripts/blood.sh` once before
+  `scripts/test-core -d NAME`, or they are skipped. After changing `blood/markdown/extract`, also run
+  `blood test` in `blood/markdown`.
 - From nous, `scripts/test-core` runs AnglCore on the Mac with stub executables.
   Compile `Sources/angl` with `scripts/mac -d NAME 'scripts/bitwarden.sh && swift build --product angl'`.
   `Resources/web` calls Swift via `angl.call(cmd, args)` → `PageCommands.swift`.

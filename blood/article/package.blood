@@ -1,0 +1,8 @@
+/// Markdown as HTML. A project of its own: Blood's `md` and Blood Browser both bring a package named `html`.
+Package {
+    name: "article"
+    entry: "article.main"
+    caps: [.Stdio]
+    toolchain: "0.0.24"
+    deps: [Dep { name: "md", source: .Blood }]
+}

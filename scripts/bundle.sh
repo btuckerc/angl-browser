@@ -14,6 +14,7 @@ build_number="${ANGL_BUILD_NUMBER:-$(date -u +%Y%m%d%H%M)}"
 app=build/angl.app
 
 scripts/bitwarden.sh
+scripts/blood.sh
 swift build -c release --arch arm64 --product angl
 swift build -c release --arch arm64 --product angl-lists
 bin="$(swift build -c release --arch arm64 --show-bin-path)"
@@ -32,6 +33,8 @@ fi
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$bin/angl" "$app/Contents/MacOS/angl"
+mkdir "$app/Contents/Helpers"
+cp build/blood/angl-markdown build/blood/angl-article "$app/Contents/Helpers/"
 sed -e "s/@VERSION@/$version/" -e "s/@BUILD@/$build_number/" packaging/Info.plist >"$app/Contents/Info.plist"
 rsync -a --exclude .stamp --exclude .DS_Store \
   --exclude /web/inject/adguard-scriptlets.js --exclude /web/inject/darkreader.js \

@@ -8,25 +8,37 @@
       window.webkit.messageHandlers.anglStatus.postMessage({ type, href });
     } catch (_) {}
   };
-  const linkOf = (target) => {
-    const a = target && target.closest ? target.closest("a[href]") : null;
-    return a ? a.href : null;
+  // A link may stand outside the shadow tree the node is in.
+  const linkAt = (node) => {
+    while (node) {
+      const a = node.closest?.("a[href]");
+      if (a) return a.href;
+      // Not `.host` of any root: a page's <form name="host"> is document.host.
+      const root = node.getRootNode();
+      node = root instanceof ShadowRoot ? root.host : null;
+    }
+    return null;
   };
   let current = null;
-  document.addEventListener("mouseover", (e) => {
-    const href = linkOf(e.target);
-    if (href !== current) {
-      current = href;
-      post("hover", href);
-    }
-  }, true);
-  document.addEventListener("mouseout", (e) => {
-    if (current && !linkOf(e.relatedTarget)) {
-      current = null;
-      post("hover", null);
-    }
-  }, true);
-  document.addEventListener("contextmenu", (e) => post("context", linkOf(e.target)), true);
+  // Moves within a shadow tree end at its root, so the reader has its own watched. In other trees links go unreported.
+  const watch = (root) => {
+    root.addEventListener("mouseover", (e) => {
+      const href = linkAt(e.target);
+      if (href !== current) {
+        current = href;
+        post("hover", href);
+      }
+    }, true);
+    root.addEventListener("mouseout", (e) => {
+      if (current && !linkAt(e.relatedTarget)) {
+        current = null;
+        post("hover", null);
+      }
+    }, true);
+  };
+  watch(document);
+  globalThis.__anglWatchLinks = watch;
+  document.addEventListener("contextmenu", (e) => post("context", linkAt(e.composedPath()[0])), true);
   // Playing media keeps a tab from being unloaded or archived. Each frame reports under its own id;
   // the app keeps one record per reporting frame and drops it when the frame goes away.
   const frame = Math.random().toString(36).slice(2);

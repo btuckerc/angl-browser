@@ -1,0 +1,64 @@
+namespace extract
+
+priv fn page(s: str) -> dom.Document {
+    let d = html.parse(s, html.Options { charset: "utf-8" })
+    d.url = "https://example.org/a/"
+    d
+}
+
+test "selector fields are scoped to each match, with captures and replacements" {
+    let d = page("<ul><li data-id='1'><a href='/b'>Buy</a> USD 23</li><li data-id='2'>USD 40</li></ul>")
+    let spec = "{\"rows\":{\"selector\":\"ul > li\",\"all\":true,\"fields\":{\"id\":{\"attr\":\"data-id\",\"type\":\"number\"},\"label\":\"a\",\"url\":{\"selector\":\"a\",\"attr\":\"href\",\"absolute\":true},\"price\":{\"type\":\"number\",\"regex\":\"USD ([0-9]+)\",\"group\":1}}},\"prices\":{\"selector\":\"li\",\"list\":true,\"regex\":\"[^0-9]+\",\"replace\":\"\"},\"missing\":\"#x\"}"
+    assert select(d, spec) == "{\"rows\":[{\"id\":1,\"label\":\"Buy\",\"url\":\"https://example.org/b\",\"price\":23},{\"id\":2,\"label\":null,\"url\":null,\"price\":40}],\"prices\":[\"23\",\"40\"],\"missing\":null}"
+}
+
+test "HTML, markdown, missing attributes and invalid specs" {
+    let d = page("<p><em>X</em></p>")
+    assert select(d, "{\"inner\":{\"selector\":\"p\",\"type\":\"html\"},\"md\":{\"selector\":\"p\",\"type\":\"markdown\"},\"missing\":{\"selector\":\"p\",\"attr\":\"title\"},\"bad\":\"[\"}") == "{\"inner\":\"<em>X</em>\",\"md\":\"*X*\\n\",\"missing\":null,\"bad\":null}"
+    assert select(d, "{") == "null"
+}
+
+test "data grids, spans and CSV quoting" {
+    let d = page("<table><tr><th>A<th>B<tr><td rowspan=2>one<td>a,b<tr><td>&quot;ok&quot;</table>")
+    assert tables(d, .None, .Json) == "[[[\"A\",\"B\"],[\"one\",\"a,b\"],[\"one\",\"\\\"ok\\\"\"]]]"
+    assert tables(d, .None, .Csv) == "A,B\r\none,\"a,b\"\r\none,\"\"\"ok\"\"\"\r\n"
+}
+
+test "metadata, alternate links, JSON-LD and nested microdata" {
+    let d = page("<html lang=fr><title> Hello   there </title><link rel=canonical href=../b><meta property=og:description content=Hi><link rel=alternate type=application/rss+xml href=feed><script type=application/ld+json>{\"ok\":true}</script><article itemscope itemtype=Post itemref=date><a itemprop=url href=x>X</a><div itemscope itemprop=author><b itemprop=name>Sam</b></div></article><time id=date itemprop=datePublished datetime=2026></time>")
+    let m = std.json.Value.parse(metadata(d))?
+    assert option(m, "title") == "Hello there" && option(m, "description") == "Hi"
+    assert option(m, "language") == "fr" && option(m, "canonical") == "https://example.org/b"
+    assert m.get("feeds")?.len() == 1
+    assert m.get("json_ld")?.at(0)?.get("ok")?.as_bool() == .Some(true)
+    let p = m.get("microdata")?.at(0)?.get("properties")?
+    assert p.get("url")?.at(0)?.as_str() == .Some("https://example.org/a/x")
+    assert p.get("datePublished")?.at(0)?.as_str() == .Some("2026")
+    assert p.get("author")?.at(0)?.get("properties")?.get("name")?.at(0)?.as_str() == .Some("Sam")
+}
+
+test "selective reading values prose over link lists, but not a tiny teaser over the page" {
+    let d = page("<main><a href='/'>Index of the available editions and all their supplements</a>:</main><section class=story>Few things are more useful in a workshop than good lighting and a solid table.</section><footer>End</footer>")
+    let o = Options { main_only: true }
+    assert text(d, .None, o) == "Few things are more useful in a workshop than good lighting and a solid table."
+    let short = page("<article>Teaser</article><p>The actual post goes here, outside any article or main wrapper.</p>")
+    assert text(short, .None, o).contains("actual post")
+}
+
+test "links distinguish a cross-origin base, deduplicate resolved URLs and skip inert schemes" {
+    let d = page("<base href='https://cdn.org/'><a href='about' rel='nofollow'>About</a><a href='/about'>duplicate</a><a href='https://example.org/'><img alt=Home></a><a href='java&#9;script:void(0)'>inert</a>")
+    let ls = links(d, .None, Options {})
+    assert ls.len() == 2
+    assert !ls[0].internal && ls[0].url == "https://cdn.org/about" && ls[0].rel == "nofollow"
+    assert ls[1].internal && ls[1].text == "Home"
+}
+
+test "repeated Open Graph, social fallback and alternate links" {
+    let d = page("<meta property=og:image content=a><meta property=og:image content=b><meta name=twitter:title content=Fallback><meta name=robots content=noindex><link rel=icon href=/i><link rel=alternate hreflang=fr href=fr><script type=application/ld+json>oops</script>")
+    let m = std.json.Value.parse(metadata(d))?
+    assert option(m, "title") == "Fallback" && option(m, "robots") == "noindex"
+    assert m.get("open_graph")?.get("image")?.encode() == r#"["a","b"]"#
+    assert m.get("json_ld")?.len() == 0
+    assert option(m.get("icons")?.at(0)?, "url") == "https://example.org/i"
+    assert option(m.get("alternates")?.at(0)?, "lang") == "fr"
+}
