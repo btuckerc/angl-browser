@@ -9,7 +9,9 @@ public enum FilterListConverter {
 
     public struct Output: Sendable {
         public var chunks: [String]
-        public var ruleCount: Int
+        /// Rules in each of the chunks.
+        public var counts: [Int]
+        public var ruleCount: Int { counts.reduce(0, +) }
         public var skipped: Int
         public var advancedRulesText: String
         public var advancedRuleCount: Int
@@ -33,7 +35,9 @@ public enum FilterListConverter {
             // it cancels what it should: one from element hiding stands before the network rules. So
             // a list is never taken apart; each part of the rules becomes one of its own, with all exceptions.
             let exceptions = lines.filter(isException)
-            results = []
+            // Sized so that the parts mostly fit at once, as each try costs a conversion.
+            let repeated = convert(exceptions, advanced: false).safariRulesCount
+            let ordinary = lines.filter { !isException($0) }
             func split(_ rules: ArraySlice<String>) {
                 let result = convert(rules + exceptions, advanced: false)
                 if fits(result) || rules.count < 2 { results.append(result); return }
@@ -41,12 +45,17 @@ public enum FilterListConverter {
                 split(rules[..<middle])
                 split(rules[middle...])
             }
-            let ordinary = lines.filter { !isException($0) }
-            split(ordinary[...])
+            // With no room beside the exceptions no part would ever fit: then keep what the converter kept.
+            if repeated < cap, !ordinary.isEmpty {
+                results = []
+                let total = all.safariRulesCount + all.discardedSafariRules - repeated
+                let parts = min(ordinary.count, max(2, (total + cap - repeated - 1) / (cap - repeated)))
+                for part in 0..<parts { split(ordinary[(ordinary.count * part / parts)..<(ordinary.count * (part + 1) / parts)]) }
+            }
         }
         return Output(
             chunks: results.map(\.safariRulesJSON),
-            ruleCount: results.reduce(0) { $0 + max(1, $1.safariRulesCount) },
+            counts: results.map { max(1, $0.safariRulesCount) },
             skipped: all.errorsCount + results.reduce(0) { $0 + $1.discardedSafariRules },
             advancedRulesText: all.advancedRulesText ?? "",
             advancedRuleCount: all.advancedRulesCount
@@ -184,12 +193,11 @@ public struct FilterListManifest: Codable, Sendable {
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let previousManifest = try? JSONFile.read(FilterListManifest.self, from: dir.appendingPathComponent("manifest.json"))
         var chunks: [Chunk] = []
-        for content in output.chunks {
+        for (content, count) in zip(output.chunks, output.counts) {
             let digest = SHA256.hash(data: Data(content.utf8)).map { String(format: "%02x", $0) }.joined()
             let id = "angl-" + String(digest.prefix(12))
             let filename = "\(id).json"
             try content.write(to: dir.appendingPathComponent(filename), atomically: true, encoding: .utf8)
-            let count = (try JSONSerialization.jsonObject(with: Data(content.utf8)) as? [[String: Any]])?.count ?? 0
             chunks.append(Chunk(id: id, file: filename, rules: count))
         }
         // Content-hashed advanced files keep any active older generation immutable until the new

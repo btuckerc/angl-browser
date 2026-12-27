@@ -26,8 +26,9 @@ final class FilterListConverterTests: XCTestCase {
         let output = FilterListConverter.convert([rules.joined(separator: "\n")], maxRulesPerList: 3)
         XCTAssertEqual(output.chunks.count, 3)
         XCTAssertEqual(output.ruleCount, 8)
-        for chunk in output.chunks {
+        for (chunk, count) in zip(output.chunks, output.counts) {
             let decoded = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(chunk.utf8)) as? [[String: Any]])
+            XCTAssertEqual(decoded.count, count)
             XCTAssertLessThanOrEqual(decoded.count, 3)
             XCTAssertTrue(decoded.contains { ($0["action"] as? [String: String])?["type"] == "ignore-previous-rules" })
         }
@@ -42,7 +43,6 @@ final class FilterListConverterTests: XCTestCase {
     func testAnExceptionFromHidingLeavesNetworkBlockingOn() throws {
         let rules = ["example.org##.ad", "||ads.example^", "||tracker.example^$important", "@@||example.org^$elemhide", "@@||ads.example/fine|"]
         let whole = FilterListConverter.convert([rules.joined(separator: "\n")])
-        print("CHUNK", whole.chunks[0])
         XCTAssertEqual(try order(try XCTUnwrap(whole.chunks.first)),
                        ["css-display-none", "ignore-previous-rules", "block", "ignore-previous-rules", "block"])
         // Split over several lists, too.
@@ -52,6 +52,11 @@ final class FilterListConverterTests: XCTestCase {
             ["ignore-previous-rules", "block", "ignore-previous-rules"],
             ["ignore-previous-rules", "ignore-previous-rules", "block"],
         ])
+    }
+
+    func testMoreExceptionsThanFitStillEnd() throws {
+        let rules = (0..<200).map { "||ad\($0).example^" } + (0..<5).map { "@@||fine\($0).example^" }
+        XCTAssertEqual(FilterListConverter.convert([rules.joined(separator: "\n")], maxRulesPerList: 3).chunks.count, 1)
     }
 
     func testBadfilterReachesRulesOfOtherLists() throws {
