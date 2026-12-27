@@ -95,7 +95,7 @@ const walk = (node, at) => {
   if (tag === "mjx-container" && holdsMath(node)) return put(node.querySelector("math").outerHTML);
   if (tag === "input" && node.type !== "checkbox") return;
   // An editor in a form holds a draft, not the article.
-  if (!range && node.isContentEditable && (node.role === "textbox" || node.closest("form"))) return;
+  if (!range && node.isContentEditable && (/(^|\s)textbox(\s|$)/i.test(node.getAttribute("role")) || node.closest("form"))) return;
   if (tag === "a") {
     if (!at.link && permalink(node)) return;
     at = { ...at, link: true };
@@ -123,7 +123,9 @@ const walk = (node, at) => {
   if (tag === "pre") next.pre = true;
   let attributes = "";
   // A page behind a dialog is often aria-hidden as a whole, and still there to read.
-  for (const { name, value } of node.attributes) if (kept.has(name) && !(name === "aria-hidden" && node.querySelector(blocks))) attributes += ` ${name}="${escape(value)}"`;
+  // In a selection, what is hidden from screen readers only was selected too. A formula's drawing repeats its source.
+  const seen = node.hasAttribute("aria-hidden") && (range ? !node.closest(drawn) : node.querySelector(blocks));
+  for (const { name, value } of node.attributes) if (kept.has(name) && !(name === "aria-hidden" && seen)) attributes += ` ${name}="${escape(value)}"`;
   if (tag === "img") {
     if (next.mute) return;
     const src = imageOf(node);
@@ -165,11 +167,10 @@ const range = (() => {
     if (!ends) continue;
     range.setStart(ends.startContainer, ends.startOffset);
     range.setEnd(ends.endContainer, ends.endOffset);
-    if (range.toString().trim()) return range;
+    if (!range.collapsed) return range;
   }
   // Rather nothing than a whole page that nobody selected.
-  if (s.toString().trim()) throw new Error("selection out of reach");
-  return null;
+  throw new Error("selection out of reach");
 })();
 // The nodes the selection's two ends stand in. Only there can a child lie outside of it.
 const around = (node) => { const all = new Set(); for (; node; node = node.parentNode) all.add(node); return all; };
@@ -187,7 +188,7 @@ const page = { token, url: document.baseURI, title: typeof document.title === "s
   dir: getComputedStyle(document.documentElement).direction };
 if (range) {
   let common = range.commonAncestorContainer;
-  if (common.nodeType !== Node.ELEMENT_NODE) common = common.parentNode;
+  if (common.nodeType === Node.TEXT_NODE) common = common.parentNode;
   // Items, rows and lines of code mean nothing without what they stand in.
   const context = common.closest?.("pre") ? ["pre"]
     : { ul: ["ul"], ol: ["ol"], dl: ["dl"], table: ["table"], thead: ["table"], tbody: ["table"], tfoot: ["table"], tr: ["table", "tr"] }[common.localName] ?? [];

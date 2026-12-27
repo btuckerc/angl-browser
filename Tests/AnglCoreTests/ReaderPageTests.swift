@@ -20,7 +20,7 @@ struct ReaderPageTests {
             <main><h1>Tea</h1><p>\(prose)</p><p class=gone>SECRET1</p><p>a<span class=unseen>SECRET2<b style="visibility:visible">shown</b></span></p><span class=sr>SECRET3</span>
             <span class=b>first</span><span class=b>second</span><div class=c><p>contents</p></div><p><div class=i>in</div><div class=i>line</div></p>
             <div class=pre>one\ntwo</div><details><summary>More</summary><p>folded</p></details>
-            <input value=SECRET4><input type=password value=SECRET5><textarea>SECRET6</textarea><form><div contenteditable>SECRET7</div></form><div contenteditable role=textbox>SECRET8</div>
+            <input value=SECRET4><input type=password value=SECRET5><textarea>SECRET6</textarea><form><div contenteditable>SECRET7</div></form><div contenteditable role="textbox group">SECRET8</div>
             <img src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" data-src="/real.png" alt=Leaf><x-card></x-card></main>
             <script>document.querySelector('x-card').attachShadow({mode:'open'}).innerHTML='<p>from shadow <slot></slot></p>'</script>
             """)
@@ -73,6 +73,24 @@ struct ReaderPageTests {
         _ = try await page.view.evaluateJavaScript("document.querySelector('details').remove(); getSelection().selectAllChildren(document.body); 0")
         let whole = try await page.source(selection: true)
         #expect(try await tools.markdown(html: whole["html"] as! String, url: "", mode: .selection) == "before\n\ncard\n\nslotted\n\nafter\n")
+    }
+
+    @Test func selectionsInOddPlaces() async throws {
+        let page = try await Page("<main><h1>Tea</h1><p>\(prose)</p><p id=pay>Pay <span aria-hidden=true>$19.99</span> now</p><pre>    x</pre><x-card></x-card></main>")
+        func copy(_ select: String) async throws -> String {
+            _ = try await page.view.evaluateJavaScript("{ \(select) } 0")
+            let source = try await page.source(selection: true)
+            #expect(source["selection"] as? Bool == true)
+            return try await tools.markdown(html: source["html"] as! String, url: "", mode: .selection)
+        }
+        #expect(try await copy("getSelection().selectAllChildren(document.getElementById('pay'))") == "Pay $19.99 now\n")
+        // Blank is not the same as nothing selected.
+        #expect(try await copy("const t = document.querySelector('pre').firstChild; getSelection().setBaseAndExtent(t, 0, t, 4)").allSatisfy(\.isWhitespace))
+        // The two ends have only the shadow root in common.
+        #expect(try await copy("""
+            const root = document.querySelector('x-card').attachShadow({mode: 'open'}); root.innerHTML = '<p>first</p><p>second</p>';
+            getSelection().setBaseAndExtent(root.firstChild.firstChild, 2, root.lastChild.firstChild, 3)
+            """) == "rst\n\nsec\n")
     }
 
     @Test func readerShowsTheArticleAndPutsThePageBack() async throws {
