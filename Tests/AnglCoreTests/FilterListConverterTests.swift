@@ -95,6 +95,18 @@ final class FilterListConverterTests: XCTestCase {
         XCTAssertTrue(unrelated.isEmpty)
     }
 
+    func testOnlyOldUnfinishedListsAreRemoved() throws {
+        let files = FileManager.default, dir = files.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try files.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: dir) }
+        let old = ["ContentRuleList07SkTR", "ContentRuleList-angl-7cb48a5c0e58", "ContentRuleList-fonts", "ContentRuleList-com.apple.WebPrivacy", "notes"]
+        for name in old + ["ContentRuleListNewOne"] { try Data("x".utf8).write(to: dir.appendingPathComponent(name)) }
+        for name in old { try files.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -200_000)], ofItemAtPath: dir.appendingPathComponent(name).path) }
+        FilterListConverter.removeUnfinishedLists(in: dir, before: Date(timeIntervalSinceNow: -86400))
+        XCTAssertEqual(Set(try files.contentsOfDirectory(atPath: dir.path)), Set(old.dropFirst() + ["ContentRuleListNewOne"]))
+        FilterListConverter.removeUnfinishedLists(in: dir.appendingPathComponent("missing"), before: Date())
+    }
+
     func testRuleListIdentifierHashesContentDeterministically() {
         let a = FilterListConverter.ruleListIdentifier(prefix: "angl-fonts", encoded: FilterListConverter.fontBlockList())
         let b = FilterListConverter.ruleListIdentifier(prefix: "angl-fonts", encoded: FilterListConverter.fontBlockList())

@@ -12,7 +12,7 @@
       { id: 'adguard-tracking', name: 'AdGuard Tracking Protection (Safari optimized)', url: 'https://filters.adtidy.org/extension/safari/filters/3_optimized.txt', enabled: true },
       { id: 'ubo-filters', name: 'uBlock filters', url: 'https://ublockorigin.github.io/uAssets/filters/filters.txt', enabled: false },
       { id: 'annoyances-cookies', name: 'AdGuard Cookie Notices (Safari optimized)', url: 'https://filters.adtidy.org/extension/safari/filters/18_optimized.txt', enabled: false }
-    ], updateEveryDays: 7, advanced: true },
+    ], updateEveryDays: 5, advanced: true },
     engines: { rules: [] }, snapshots: { autoEveryMinutes: 10, keep: 20 }, developer: { inspector: false },
     passwords: { provider: 'bitwarden', server: 'bitwarden.com', applePasswords: true, suggestOnFocus: true, lockAfterMinutes: 15, copyTOTP: false, rememberUnlock: false },
     twitch: { emotes: true, bttv: true, ffz: true, seventv: true, animated: true }

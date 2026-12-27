@@ -95,6 +95,17 @@ public enum FilterListConverter {
         return "\(prefix)-\(digest)"
     }
 
+    /// WebKit writes a list it compiles as `ContentRuleList` and six random characters, and names it at the end.
+    /// What an interrupted compile leaves behind (some 90 MB) it never removes, nor lists among its identifiers.
+    public static func removeUnfinishedLists(in dir: URL, before: Date) {
+        let files = (try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.contentModificationDateKey, .isRegularFileKey])) ?? []
+        for file in files where file.lastPathComponent.wholeMatch(of: /ContentRuleList[A-Za-z0-9]{6}/) != nil {
+            guard let values = try? file.resourceValues(forKeys: [.contentModificationDateKey, .isRegularFileKey]), values.isRegularFile == true,
+                  let changed = values.contentModificationDate, changed < before else { continue }
+            try? FileManager.default.removeItem(at: file)
+        }
+    }
+
     public static func fontBlockList() -> String {
         "[{\"action\":{\"type\":\"block\"},\"trigger\":{\"url-filter\":\".*\",\"resource-type\":[\"font\"]}}]"
     }

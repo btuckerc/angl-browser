@@ -119,7 +119,8 @@ public struct Settings: Codable, Equatable, Sendable {
 
     public struct Blocking: Codable, Equatable, Sendable {
         public var lists: [FilterList] = FilterList.defaults
-        public var updateEveryDays: Double = 7
+        /// AdGuard's lists ask for this in their headers.
+        public var updateEveryDays: Double = 5
         /// Scriptlets and advanced cosmetic rules (needed for e.g. YouTube); network rules stay on regardless.
         public var advanced = true
     }

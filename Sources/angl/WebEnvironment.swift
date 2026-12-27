@@ -502,6 +502,12 @@ final class ContentBlocker {
         for id in ids where id.hasPrefix("angl-") && !retained.contains(id) {
             try? await store.removeContentRuleList(forIdentifier: id)
         }
+        // Old enough that no compile can still be writing it.
+        guard let bundle = Bundle.main.bundleIdentifier, let library = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask).first else { return }
+        let dir = library.appendingPathComponent("WebKit/\(bundle)/ContentRuleLists", isDirectory: true)
+        await Task.detached(priority: .utility) {
+            FilterListConverter.removeUnfinishedLists(in: dir, before: Date(timeIntervalSinceNow: -86400))
+        }.value
     }
 
     /// Settings changed: if the enabled lists differ from the installed build, switch to a matching
