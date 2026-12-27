@@ -317,6 +317,22 @@ public struct SavedTree: Codable, Equatable, Sendable {
         return t
     }
 
+    /// Without the tabs in `containers`; their children take their place. `spaceContainer` is where tabs
+    /// without a container of their own are.
+    public func removing(containers: Set<UUID>, spaceContainer: UUID?) -> SavedTree {
+        func keep(_ n: SavedNode) -> [SavedNode] {
+            let kids = (n.children ?? []).flatMap(keep)
+            if n.kind == .tab, let c = n.containerID ?? spaceContainer, containers.contains(c) { return kids }
+            var n = n
+            n.children = kids.isEmpty ? nil : kids
+            return [n]
+        }
+        var t = self
+        t.pinned = pinned.flatMap(keep)
+        t.nodes = nodes.flatMap(keep)
+        return t
+    }
+
     /// Anything but empty new tabs.
     public var hasPages: Bool {
         func page(_ n: SavedNode) -> Bool { n.url != nil || (n.children ?? []).contains(where: page) }

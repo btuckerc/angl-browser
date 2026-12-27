@@ -119,6 +119,12 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
                 trees[t.workspaceID] = t.makeTree()
                 if let a = t.activeTab { activeByWorkspace[t.workspaceID] = a }
             }
+            // The Space was deleted since: its tabs come back in the first one.
+            for lost in saved.trees where cfg.workspace(lost.workspaceID) == nil {
+                let t = lost.makeTree(), home = treeFor(cfg.workspaces[0].id)
+                for n in t.pinned { home.pin(n) }
+                for n in t.root.children { home.insert(n) }
+            }
             for savedTree in saved.trees {
                 if let s = savedTree.split { storedSplits[savedTree.workspaceID] = s }
                 guard browser.settings.tabs.splitView,
@@ -484,6 +490,8 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         }
         let removed = subtree ? tr.removeSubtree(t.node) : tr.remove(t.node)
         for n in removed { if let x = tabs.removeValue(forKey: n.id) { x.unload() } }
+        // A small window is only there for its page (which may have turned into a download).
+        if little, !hasPages { active = nil; window?.close(); return }
         if wasActive {
             if let next { activate(tab(next)) }
             else if paletteMode { active = nil; attachActive(); openAddressPalette(prefill: nil, newTab: true) }
@@ -496,18 +504,40 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
     func closeActive(subtree: Bool) {
         if let a = active {
             // A page with unsaved work asks first; its answer comes back as webViewDidClose.
-            if !subtree, !a.mayCloseNow() { return }
+            if !subtree, !a.mayCloseNow() { closingWithWindow = a; return }
             close(a, subtree: subtree)
         }
+        closeWindowIfDone()
+    }
+
+    /// The tab ⌘W is waiting on (its page has a beforeunload handler to run).
+    private weak var closingWithWindow: Tab?
+
+    /// The page closed itself, on its own or as its answer to ⌘W.
+    func pageClosed(_ t: Tab) {
+        let asked = closingWithWindow === t
+        closingWithWindow = nil
+        close(t, subtree: false)
+        if asked { closeWindowIfDone() }
+    }
+
+    private var hasPages: Bool { trees.values.contains { $0.allTabs.contains { $0.url != nil } } }
+
+    private func closeWindowIfDone() {
+        guard window?.isVisible == true else { return }
         // ⌘W with no page left in any Space (uncommitted blank tabs don't count): close the window.
-        if browser.settings.tabs.closeWindowWithLastTab, trees.values.allSatisfy({ $0.allTabs.allSatisfy { $0.url == nil } }) {
+        if browser.settings.tabs.closeWindowWithLastTab, !hasPages {
             window?.performClose(nil)
         }
     }
 
     func close(node: TabNode, subtree: Bool) {
         if node.isFolder {
-            if subtree { endPeek(over: Set(node.subtree.map(\.id))) }
+            if subtree {
+                let ids = Set(node.subtree.map(\.id))
+                endPeek(over: ids)
+                collapseSplit(containing: ids, workspace: workspaceID)
+            }
             let tr = tree
             let activeGone = active.map { a in subtree && node.isAncestor(of: a.node) } ?? false
             let next = activeGone ? tr.successor(of: node, closingSubtree: true) : nil
@@ -828,6 +858,8 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         dropPeekView()
         active = tab(view.under)
         guard attach else { return }
+        // Its page may have been unloaded, or have crashed, underneath.
+        if view.under.url != nil { active?.load() }
         attachActive()
         sidebar.updatePaletteHeader()
     }
@@ -846,7 +878,8 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
 
     /// Hands a tab or folder to another window with its pages still running.
     func move(_ node: TabNode, to other: BrowserWindowController) {
-        guard other !== self, let ws = workspaceID(of: node) else { return }
+        // A sheet (a page's question, printing) belongs to this window and its page.
+        guard other !== self, window?.attachedSheet == nil, let ws = workspaceID(of: node) else { return }
         if peek != nil { closePeek() }
         let moved = node.subtree.filter { !$0.isFolder }
         let ids = Set(moved.map(\.id))
@@ -871,6 +904,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
             other.treeFor(ws).insert(node)
             for n in moved {
                 guard let t = tabs.removeValue(forKey: n.id) else { continue }
+                dropQuestions(from: t)
                 t.webView?.removeFromSuperview()
                 t.opener = nil
                 t.owner = other
@@ -888,11 +922,12 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
             other.tabs[blank.node.id] = nil
         }
         other.sidebar.reload()
-        other.window?.makeKeyAndOrderFront(nil)
         browser.markSessionDirty()
-        if trees.values.allSatisfy({ $0.allTabs.allSatisfy { $0.url == nil } }) { window?.close() }
+        if !hasPages { window?.close() }
         else if wasActive, active == nil { showWorkspace(workspaceID) }
         else { sidebar.reload() }
+        // Last: an empty Space here may have opened its address field.
+        other.window?.makeKeyAndOrderFront(nil)
     }
 
     func moveToNewWindow(_ nodes: [TabNode]) {
@@ -932,7 +967,8 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         if !sidebar.isHidden, sidebar.beginRename(node) { return }
         guard let window else { return }
         let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 300, height: 22))
-        field.stringValue = titleForTab(node, live: liveTab(node))
+        let shown = titleForTab(node, live: liveTab(node))
+        field.stringValue = shown
         field.placeholderString = node.title
         let alert = NSAlert()
         alert.messageText = "Rename Tab"
@@ -941,7 +977,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         alert.addButton(withTitle: "Cancel")
         alert.window.initialFirstResponder = field
         alert.beginSheetModal(for: window) { [weak self] response in
-            MainActor.assumeIsolated { if response == .alertFirstButtonReturn { self?.setName(field.stringValue, of: node) } }
+            MainActor.assumeIsolated { if response == .alertFirstButtonReturn, field.stringValue != shown { self?.setName(field.stringValue, of: node) } }
         }
     }
 
@@ -1131,9 +1167,10 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
 
     func askPermission(for t: Tab, text: String) async -> (allow: Bool, remember: Bool) {
         if t !== active { activate(t) }
-        let i = await permissionBar.ask(text, buttons: ["Allow once", "Allow", "Block"], owner: self)
-        return (i == 0 || i == 1, i != 0)
+        let i = await permissionBar.ask(text, buttons: ["Allow once", "Allow", "Block"], from: t, owner: self)
+        return (i == 0 || i == 1, i > 0)
     }
+    func dropQuestions(from t: Tab) { permissionBar.drop(from: t) }
 
     func layoutStrips() { root.needsLayout = true }
 
@@ -1450,8 +1487,8 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
 
     private func layoutContentPanes() {
         if let peek {
-            // In full screen the peeked page is the whole window; the card's own chrome is out of sight.
             peek.frame = content.bounds
+            peek.fullPage = pageFullscreen != nil
             peek.needsLayout = true
         }
         let shown = shownNode.flatMap { tabs[$0.id]?.webView }

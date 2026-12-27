@@ -99,6 +99,7 @@ final class Tab: NSObject, WKNavigationDelegate, WKUIDelegate {
         Passwords.shared.pageHidden(in: self)
         PasskeyBridge.shared.documentGone(in: self)
         owner.endPageFullscreen(of: self, tellPage: false)
+        owner.dropQuestions(from: self)
         guard let wv = webView else { return }
         iconRequest?.cancel()
         captureState()
@@ -456,26 +457,30 @@ final class Tab: NSObject, WKNavigationDelegate, WKUIDelegate {
             return (.cancel, preferences)
         }
 
+        let page = web || url.scheme.map { [InternalPages.scheme, "about", "file", "data", "blob"].contains($0) } ?? false
+
         if action.shouldPerformDownload { return (.download, preferences) }
         if action.navigationType == .linkActivated {
             let middle = action.buttonNumber == 2 || action.buttonNumber == 4
             let flags = action.modifierFlags
             if flags.contains(.option) && !flags.contains(.command) { return (.download, preferences) }
-            if flags.contains(.command) || middle {
+            if page, flags.contains(.command) || middle {
                 owner.openChild(of: self, url: url, configuration: nil, activate: flags.contains(.shift))
                 return (.cancel, preferences)
             }
             // ⇧-click reads the link over this page.
-            if flags.contains(.shift), web, owner.active === self || owner.isSplitMember(node) {
+            if flags.contains(.shift), web, Tab.byUser(action), owner.active === self || owner.isSplitMember(node) {
                 owner.peek(url, from: self)
                 return (.cancel, preferences)
             }
         }
         guard mainFrame else { return (.allow, preferences) }
 
-        if !web, url.scheme != InternalPages.scheme, url.scheme != "about", url.scheme != "file",
-           url.scheme != "data", url.scheme != "blob" {
-            if action.navigationType == .linkActivated || action.navigationType == .other { await openApp(url) }
+        if !page {
+            if action.navigationType == .linkActivated || action.navigationType == .other {
+                // Declared nonnull, but absent for some loads.
+                await openApp(url, from: (action.value(forKey: "sourceFrame") as? WKFrameInfo)?.securityOrigin)
+            }
             closeIfEmpty(webView)
             return (.cancel, preferences)
         }
@@ -487,6 +492,8 @@ final class Tab: NSObject, WKNavigationDelegate, WKUIDelegate {
             if !steered, let rule = Engine.rule(for: url, in: browser.settings.engines.rules), let engine = Engine.engine(id: rule.engine),
                Handoff.appURL(for: engine) != nil {
                 _ = await Handoff.open(url, in: engine)
+                // The other browser may take seconds to start; the tab or its window can be gone by then.
+                guard self.webView === webView else { return (.cancel, preferences) }
                 owner.toast("opened in \(engine.name)", color: { $0.secondary })
                 if webView.backForwardList.currentItem == nil { owner.close(self, subtree: false) }
                 return (.cancel, preferences)
@@ -547,29 +554,42 @@ final class Tab: NSObject, WKNavigationDelegate, WKUIDelegate {
 
     /// mailto:, zoommtg:, … go to their apps. A site asks once per kind of link; mail, phone and
     /// message links only start a draft, so they open as they always have.
-    private func openApp(_ url: URL) async {
+    private func openApp(_ url: URL, from origin: WKSecurityOrigin?) async {
         guard let scheme = url.scheme?.lowercased() else { return }
         guard let app = NSWorkspace.shared.urlForApplication(toOpen: url) else {
             owner.toast("no app opens \(scheme): links", color: { $0.muted })
             return
         }
-        // Not a web page (a new tab opened by one, an angl:// page): there is no site to ask about.
-        let site = webView?.url.flatMap { ["http", "https"].contains($0.scheme) ? $0 : nil }
-            ?? opener.flatMap { owner.tree.node($0)?.url }
-        if !["mailto", "tel", "sms", "facetime", "facetime-audio"].contains(scheme), let site, let host = SiteStore.key(for: site) {
-            switch browser.sites.sites[host]?.apps?[scheme] {
+        if !["mailto", "tel", "sms", "facetime", "facetime-audio"].contains(scheme), origin?.protocol != InternalPages.scheme {
+            // The site whose frame asked, which the page's own address needn't show (a popup, a blob:, an
+            // iframe). One without a site (a local file) is asked about every time.
+            let site = origin.flatMap { ["http", "https"].contains($0.protocol) ? URL(string: "\($0.protocol)://\($0.host)") : nil }
+            let host = site.flatMap(SiteStore.key(for:))
+            switch host.flatMap({ browser.sites.sites[$0]?.apps?[scheme] }) {
             case true?: break
             case false?: return
             case nil:
-                // A page in the background can't start an app or take over the window to ask.
-                guard owner.active === self else { return }
+                // A page in the background can't start an app or take over the window to ask, and a page
+                // that keeps trying gets one question at a time.
+                guard owner.active === self, !askingForApp else { return }
+                askingForApp = true
+                defer { askingForApp = false }
                 let name = FileManager.default.displayName(atPath: app.path)
-                let answer = await owner.askPermission(for: self, text: "\(host) wants to open \(name)")
-                if answer.remember { browser.updateSite(site) { $0.apps = ($0.apps ?? [:]).merging([scheme: answer.allow]) { $1 } } }
-                guard answer.allow else { return }
+                let answer = await owner.askPermission(for: self, text: "\(host ?? "This page") wants to open \(name)")
+                if answer.remember, let site {
+                    browser.updateSite(site) { $0.apps = ($0.apps ?? [:]).merging([scheme: answer.allow]) { $1 } }
+                }
+                guard answer.allow, webView != nil else { return }
             }
         }
         NSWorkspace.shared.open(url)
+    }
+    private var askingForApp = false
+
+    /// A real click or key press, not one the page's script made up.
+    private static func byUser(_ action: WKNavigationAction) -> Bool {
+        let key = "_userInitiatedAction"
+        return !action.responds(to: NSSelectorFromString(key)) || action.value(forKey: key) != nil
     }
 
     /// A tab whose very first navigation became a download or went to an app has nothing to show: close it.
@@ -587,6 +607,7 @@ final class Tab: NSObject, WKNavigationDelegate, WKUIDelegate {
         webView.setValue(true, forKey: "drawsBackground")
         // The old document's frames are gone; the new one's report again once their media plays.
         mediaFrames = [:]
+        owner.dropQuestions(from: self)
         showsError = navigation != nil && navigation === errorNavigation
         errorNavigation = nil
         owner.endPageFullscreen(of: self, tellPage: false)
@@ -708,7 +729,7 @@ final class Tab: NSObject, WKNavigationDelegate, WKUIDelegate {
     }
 
     func webViewDidClose(_ webView: WKWebView) {
-        owner.close(self, subtree: false)
+        owner.pageClosed(self)
     }
 
     /// WebKit SPI: the Picture in Picture window's return button. WebKit puts the video back only

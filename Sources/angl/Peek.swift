@@ -12,7 +12,9 @@ final class PeekView: NSView {
     private let card = FlatView()
     private let title = NSTextField(labelWithString: "")
     private let expand = GlyphButton(size: 24), dismiss = GlyphButton(size: 24)
-    private static let header: CGFloat = 32
+    private static let headerHeight: CGFloat = 32
+    /// The page took the whole screen or window: no card around it.
+    var fullPage = false
 
     init(tab: Tab, under: TabNode, onExpand: @escaping () -> Void, onClose: @escaping () -> Void) {
         self.tab = tab
@@ -57,7 +59,7 @@ final class PeekView: NSView {
     }
 
     func update() {
-        let host = tab.url.map { $0.host() ?? Omnibox.display($0) } ?? ""
+        let host = tab.url.map(shownHost) ?? ""
         let name = tab.node.title
         let text = name.isEmpty || name == host ? host : "\(host) — \(name)"
         if title.stringValue != text { title.stringValue = text }
@@ -76,13 +78,15 @@ final class PeekView: NSView {
         super.layout()
         scrim.frame = bounds
         let dx = max(20, (bounds.width - 1100) / 2, bounds.width * 0.06).rounded(), dy = max(16, bounds.height * 0.035).rounded()
-        card.frame = bounds.insetBy(dx: min(dx, bounds.width / 4), dy: min(dy, bounds.height / 4))
+        card.frame = fullPage ? bounds : bounds.insetBy(dx: min(dx, bounds.width / 4), dy: min(dy, bounds.height / 4))
+        let header = fullPage ? 0 : Self.headerHeight, edge: CGFloat = fullPage ? 0 : 1
+        for v in [title, expand, dismiss] { v.isHidden = fullPage }
         let w = card.bounds.width
         dismiss.frame = NSRect(x: 5, y: 4, width: 24, height: 24)
         expand.frame = NSRect(x: w - 29, y: 4, width: 24, height: 24)
         let h = ceil(title.intrinsicContentSize.height)
-        title.frame = NSRect(x: 36, y: (Self.header - h) / 2, width: max(0, w - 72), height: h)
-        tab.webView?.frame = NSRect(x: 1, y: Self.header, width: max(0, w - 2), height: max(0, card.bounds.height - Self.header - 1))
+        title.frame = NSRect(x: 36, y: (header - h) / 2, width: max(0, w - 72), height: h)
+        tab.webView?.frame = NSRect(x: edge, y: header, width: max(0, w - 2 * edge), height: max(0, card.bounds.height - header - edge))
     }
 
     func appear() {
@@ -93,6 +97,12 @@ final class PeekView: NSView {
             animator().alphaValue = 1
         }
     }
+}
+
+/// The end of a host is what says whose site it is, so a long one loses its start.
+private func shownHost(_ url: URL) -> String {
+    let host = url.host() ?? Omnibox.display(url)
+    return host.count > 40 ? "…" + host.suffix(40) : host
 }
 
 /// The dimmed page: a click there closes the peek, and nothing reaches the page itself.
@@ -145,7 +155,7 @@ final class LittleBar: FlatView {
     }
 
     func update() {
-        let text = owner.active?.url.map { $0.host() ?? Omnibox.display($0) } ?? ""
+        let text = owner.active?.url.map(shownHost) ?? ""
         if title.stringValue != text { title.stringValue = text }
     }
 

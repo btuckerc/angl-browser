@@ -134,7 +134,7 @@
 - **Plain HTTP** pages on the internet show a struck-out lock in place of the site icon in the
   address pill. Local, private and Tailscale addresses, `.onion` and `.i2p` don't.
 - **Links to other apps** (`zoommtg:`, `slack:` …) ask once per site and kind of link; the site
-  panel resets the answers. Mail, phone, message and FaceTime links open directly.
+  panel resets the answers. A background page can’t ask. Mail, phone, message and FaceTime links open directly.
 - **Hardening** (Settings › Privacy & blocking › Security › WebKit restrictions, or per site): `noJIT` runs JavaScript without the JIT
   (macOS 26.4+), `lockdown` is WebKit Lockdown Mode. JavaScript itself stays on by default;
   switch it off globally or per site.

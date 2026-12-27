@@ -168,7 +168,8 @@ final class PermissionBar: FlatView {
     private var buttons: [GlyphButton] = []
     private var style: Style?
     private var pending: CheckedContinuation<Int, Never>?
-    private var queue: [(String, [String], CheckedContinuation<Int, Never>)] = []
+    private var queue: [(String, [String], ObjectIdentifier, CheckedContinuation<Int, Never>)] = []
+    private var asker: ObjectIdentifier?
     private weak var owner: BrowserWindowController?
 
     init() {
@@ -194,13 +195,23 @@ final class PermissionBar: FlatView {
         }
     }
 
-    /// Returns the index of the button pressed.
-    func ask(_ question: String, buttons titles: [String], owner: BrowserWindowController) async -> Int {
+    /// Returns the index of the button pressed, or -1 when the page that asked is gone.
+    func ask(_ question: String, buttons titles: [String], from tab: Tab, owner: BrowserWindowController) async -> Int {
+        let asker = ObjectIdentifier(tab)
         self.owner = owner
         return await withCheckedContinuation { c in
-            queue.append((question, titles, c))
+            queue.append((question, titles, asker, c))
             if pending == nil { next() }
         }
+    }
+
+    /// Withdraws what `tab` asked: its page left, closed or moved to another window.
+    func drop(from tab: Tab) {
+        let gone = ObjectIdentifier(tab)
+        let withdrawn = queue.filter { $0.2 == gone }
+        queue.removeAll { $0.2 == gone }
+        for q in withdrawn { q.3.resume(returning: -1) }
+        if pending != nil, asker == gone { answer(-1) }
     }
 
     private func next() {
@@ -209,7 +220,8 @@ final class PermissionBar: FlatView {
             owner?.layoutStrips()
             return
         }
-        let (q, titles, c) = queue.removeFirst()
+        let (q, titles, from, c) = queue.removeFirst()
+        asker = from
         pending = c
         text.stringValue = q
         buttons.forEach { $0.removeFromSuperview() }

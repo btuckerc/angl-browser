@@ -184,4 +184,16 @@ final class TabTreeTests: XCTestCase {
         XCTAssertEqual(t.duplicates(keeping: [old.id]).map(\.id), [latest.id, copy.id])
         XCTAssertFalse(t.duplicates().contains { $0 === other || $0 === alone })
     }
+
+    func testClearedContainersLeaveNothingInAClosedWindow() {
+        let secret = UUID(), plain = UUID(), t = TabTree()
+        let parent = TabNode.tab(URL(string: "https://secret.test/")!, title: "secret", containerID: secret)
+        let child = TabNode.tab(URL(string: "https://a.test/")!, title: "a")
+        t.insert(parent); t.insert(child, under: parent)
+        let saved = SavedTree(workspaceID: UUID(), tree: t, activeTab: parent.id)
+        let kept = saved.removing(containers: [secret], spaceContainer: plain)
+        XCTAssertEqual(kept.nodes.map(\.title), ["a"])
+        XCTAssertFalse(saved.removing(containers: [secret, plain], spaceContainer: plain).hasPages)
+        XCTAssertEqual(saved.removing(containers: [], spaceContainer: plain), saved)
+    }
 }

@@ -192,12 +192,25 @@ final class Browser {
     func windowClosed(_ saved: SavedWindow) {
         guard saved.trees.contains(where: \.hasPages) else { return }
         closedWindows = closedWindows.suffix(9) + [ClosedWindow(date: Date(), window: saved)]
-        try? JSONFile.write(closedWindows, to: paths.closedWindowsFile)
+        saveClosedWindows()
+    }
+
+    /// Pages in a container that is cleared on quit are remembered until then, but not on disk.
+    private func saveClosedWindows() {
+        let cleared = Set(workspaces.containers.filter(\.clearOnQuit).map(\.id))
+        let onDisk = closedWindows.compactMap { closed -> ClosedWindow? in
+            var closed = closed
+            closed.window.trees = closed.window.trees.map { tree in
+                tree.removing(containers: cleared, spaceContainer: workspaces.workspace(tree.workspaceID)?.containerID)
+            }
+            return closed.window.trees.contains(where: \.hasPages) ? closed : nil
+        }
+        try? JSONFile.write(onDisk, to: paths.closedWindowsFile)
     }
 
     func forgetClosedWindows() {
         closedWindows = []
-        try? JSONFile.write(closedWindows, to: paths.closedWindowsFile)
+        saveClosedWindows()
     }
 
     var canReopen: Bool { !closedWindows.isEmpty || history?.recovery(reason: .closed, limit: 1).isEmpty == false }
@@ -207,7 +220,7 @@ final class Browser {
         let tab = history?.latestClosedRecovery()
         if let last = closedWindows.last, last.date > tab?.createdAt ?? .distantPast {
             closedWindows.removeLast()
-            try? JSONFile.write(closedWindows, to: paths.closedWindowsFile)
+            saveClosedWindows()
             newWindow(saved: last.window)
         } else if let tab {
             let w = window ?? newWindow(saved: SavedWindow(frame: nil, activeWorkspace: tab.workspaceID, trees: [],

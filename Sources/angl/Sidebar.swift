@@ -27,7 +27,7 @@ final class SidebarView: MaterialView, NSOutlineViewDataSource, NSOutlineViewDel
     private var outlineWidth: CGFloat = 1
     private var outlineVisible = false
     private var renaming: TabNode?
-    private var renameCancelled = false
+    private var renameStart = ""
     /// True while reloadData re-expands rows; expand/collapse callbacks must not persist it.
     private var syncing = false
     /// The tree and `TabTree.revision` the outline's rows were last built from.
@@ -502,11 +502,14 @@ final class SidebarView: MaterialView, NSOutlineViewDataSource, NSOutlineViewDel
 
     @discardableResult
     func beginRename(_ node: TabNode) -> Bool {
+        // Another row's name still being typed is kept first.
+        if renaming != nil { window?.makeFirstResponder(outline) }
         let row = outline.row(forItem: node)
         guard row >= 0 else { return false }
         outline.scrollRowToVisible(row)
         guard let cell = outline.view(atColumn: 0, row: row, makeIfNecessary: true) as? TabCell else { return false }
         renaming = node
+        renameStart = cell.title.stringValue
         cell.title.isEditable = true
         cell.title.delegate = self
         window?.makeFirstResponder(cell.title)
@@ -516,10 +519,8 @@ final class SidebarView: MaterialView, NSOutlineViewDataSource, NSOutlineViewDel
 
     /// Esc puts the old name back.
     func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
-        guard selector == #selector(NSResponder.cancelOperation(_:)), let n = renaming else { return false }
-        control.stringValue = n.isFolder ? n.title : owner.titleForTab(n, live: owner.liveTab(n))
-        textView.string = control.stringValue
-        renameCancelled = true
+        guard selector == #selector(NSResponder.cancelOperation(_:)), renaming != nil else { return false }
+        textView.string = renameStart
         window?.makeFirstResponder(outline)
         return true
     }
@@ -528,7 +529,8 @@ final class SidebarView: MaterialView, NSOutlineViewDataSource, NSOutlineViewDel
         guard let field = obj.object as? NSTextField, let n = renaming else { return }
         field.isEditable = false
         renaming = nil
-        if renameCancelled { renameCancelled = false; reload() } else { owner.setName(field.stringValue, of: n) }
+        // Unchanged says nothing about a name: the page's title keeps following the page.
+        if field.stringValue == renameStart { reload() } else { owner.setName(field.stringValue, of: n) }
         // Done naming a tab: the keyboard goes back to its page.
         if !n.isFolder { DispatchQueue.main.async { [weak self] in
             guard let self, window?.firstResponder === window || window?.firstResponder === outline else { return }
