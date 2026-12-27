@@ -534,6 +534,12 @@ final class SidebarView: MaterialView, NSOutlineViewDataSource, NSOutlineViewDel
         outline.selectedRowIndexes.compactMap { outline.item(atRow: $0) as? TabNode }
     }
 
+    /// Two or more rows picked with ⇧ or ⌘, while the keyboard is still on them; a click into the page ends that.
+    var pickedNodes: [TabNode] {
+        let nodes = selectedNodes
+        return nodes.count > 1 && !isHidden && window?.firstResponder === outline ? nodes : []
+    }
+
     func activateSelection() {
         if let n = selectedNodes.first(where: { !$0.isFolder }) { owner.activate(owner.tab(n)); owner.focusContent() }
     }

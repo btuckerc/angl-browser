@@ -553,8 +553,12 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         browser.markSessionDirty()
     }
 
+    /// ⌘W: the tabs picked in the sidebar, else the one in front.
     func closeActive(subtree: Bool) {
-        if let a = active {
+        let picked = peek == nil ? sidebar.pickedNodes : []
+        if !picked.isEmpty {
+            close(picked, subtree: subtree, ask: true)
+        } else if let a = active {
             // A page with unsaved work asks first; its answer comes back as webViewDidClose.
             if peek != nil || !subtree {
                 if !a.mayCloseNow() { closingWithWindow = a; return }

@@ -628,6 +628,9 @@ final class CommandRouter: NSObject, NSMenuItemValidation {
         switch id {
         case _ where id.hasPrefix("import."): item.title = item.title.replacingOccurrences(of: "Import ", with: "")
         case "file.open": item.title = w?.peek != nil ? "Open as Tab" : w?.little == true ? "Open in Main Window" : "Open File…"
+        case "tab.close":
+            let picked = w?.peek == nil ? w?.sidebar.pickedNodes ?? [] : []
+            item.title = picked.isEmpty ? "Close Tab" : picked.contains(where: \.isFolder) ? "Close Selection" : "Close \(picked.count) Tabs"
         case "tab.pin": item.title = w.flatMap { w in w.shownNode.map(w.tree.isPinned) } == true ? "Unpin Tab" : "Pin Tab"
         case "tab.mute": item.title = w?.active?.muted == true ? "Unmute Tab" : "Mute Tab"
         case "tab.share": item.state = w?.active.map(AgentShare.shared.isSharing) == true ? .on : .off

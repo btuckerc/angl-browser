@@ -31,7 +31,8 @@
 - **Tabs** form a tree: links opened with ⌘-click, middle-click or `window.open` become
   children. ⌘⌥↑/↓ parent/child, ⌃Tab or ⌘⇧[ ] cycle, ⌘1…9, ⌘W closes (on the window's
   last page, in every Space, it closes the window; Settings › Tabs & Spaces turns that off),
-  ⌘⌥W closes with children, ⌘⇧T reopens the last closed tab, folder or window (`a ` in the
+  ⌘⌥W closes with children. With several tabs picked in the sidebar (⇧-click or ⌘-click), ⌘W closes them all.
+  ⌘⇧T reopens the last closed tab, folder or window (`a ` in the
   palette searches archived tabs). Closing a tab that opened in front of its page goes back to
   that page. Drag rows to re-parent; right-click for rename, copy link, pin, duplicate, folders,
   and moves to another Container, Space or window. A page keeps running when its tab changes
