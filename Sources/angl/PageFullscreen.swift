@@ -109,12 +109,12 @@ extension BrowserWindowController {
 
     func leavePictureInPicture(behind previous: Tab?) {
         guard browser.settings.content.autoPictureInPicture, let previous, previous.isPlaying,
-              previous.webView?.superview == nil else { return }
+              previous.webView?.isShown != true else { return }
         Task { [weak self] in
             // Marked only once angl has put the video there: `already` is the user's own PiP.
             guard await previous.pictureInPicture(.enter) == .on else { return }
             // Came back while it was entering: there was nothing to end on the way in.
-            if self?.active === previous || previous.webView?.superview != nil {
+            if self?.active === previous || previous.webView?.isShown == true {
                 await previous.pictureInPicture(.exit)
             } else {
                 previous.autoPictureInPicture = true

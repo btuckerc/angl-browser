@@ -81,6 +81,8 @@
 - **Bookmarks** (⌘D, again to edit) come up in the palette (`b ` searches only them). Right-click a
   bookmark there or in Favorites to open it in a new tab, window or split, copy the link,
   add or remove it from Favorites, edit its title and address, or delete it.
+- **⌘T ⌘W ⌘N ⇧⌘T ⇧⌘W** (or the keys you gave them) go to angl before the page, so a busy page can't delay them
+  or keep them for itself.
 
 ## Spaces and sidebar
 

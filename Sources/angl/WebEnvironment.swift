@@ -228,7 +228,7 @@ final class ContentBlocker {
     private var fontTask: Task<WKContentRuleList?, Never>?
     private var youtubeTask: Task<WKContentRuleList?, Never>?
     private var compileDepth = 0
-    private var stateGeneration = 0
+    private(set) var stateGeneration = 0
 
     init(paths: Paths) { self.paths = paths }
 
@@ -570,17 +570,15 @@ final class ContentBlocker {
             clearAdvanced()
             error = nil
             stateGeneration += 1
-            Browser.shared.post(.anglBlocking)
             Browser.shared.windows.forEach { $0.refreshContentPolicies() }
             return
         }
         guard let (m, dir) = currentSource() else {
             error = preservingError ?? "no block lists"
-            Browser.shared.post(.anglBlocking)
             return
         }
         isCompiling = true
-        defer { isCompiling = false; Browser.shared.post(.anglBlocking) }
+        defer { isCompiling = false }
         let res = await resolveChunks(for: m, in: dir)
         // Revalidate live selection after async lookup/compile so rapid toggles cannot install stale lists.
         if self.wanted != wantedAtStart {
@@ -657,13 +655,9 @@ final class ContentBlocker {
         isUpdating = true
         lastAttempt = Date()
         error = nil
-        Browser.shared.post(.anglBlocking)
         let dir = paths.listsDir
         Task {
-            defer {
-                isUpdating = false
-                Browser.shared.post(.anglBlocking)
-            }
+            defer { isUpdating = false }
             let failure = await ListWorker.run(dir, lists: lists)
             let updateError = failure.map { "update failed: \($0)" }
             await compile(preservingError: updateError)
@@ -809,6 +803,7 @@ final class InjectedScripts {
                 add(source("fullscreen.js"), .atDocumentStart, mainOnly: true, world: .page)
                 add(source("fullscreen-gate.js"), .atDocumentStart, mainOnly: true)
             }
+            if youtube { add(source("youtube-resize.js"), .atDocumentStart, mainOnly: true, world: .page) }
             if youtube, content.youtubeQuality != .auto {
                 add(source("youtube-quality.js").replacingOccurrences(of: "__ANGL_YT_QUALITY__", with: content.youtubeQuality.rawValue),
                     .atDocumentStart, mainOnly: true, world: .page)

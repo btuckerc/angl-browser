@@ -58,10 +58,10 @@ extension BrowserWindowController {
                 contentWorld: InjectedScripts.world) as? [Double]
             guard let self, let size, size.count == 5, size[2] > 0, t.webView === wv else { return }
             // CSS pixels to view points; very long pages stop at what an image can hold.
-            let scale = wv.bounds.width / size[2], backing = window?.backingScaleFactor ?? 2
+            let width = wv.pageRect.width, scale = width / size[2], backing = window?.backingScaleFactor ?? 2
             let height = min(size[1] * scale, 16_000 / backing)
             let cfg = WKSnapshotConfiguration()
-            cfg.rect = NSRect(x: 0, y: -size[4] * scale, width: wv.bounds.width, height: height)
+            cfg.rect = NSRect(x: 0, y: -size[4] * scale, width: width, height: height)
             guard let image = try? await wv.takeSnapshot(configuration: cfg), let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
                 toast("couldn't capture this page", color: { $0.danger })
                 return

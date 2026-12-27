@@ -195,6 +195,37 @@ final class StoresTests: XCTestCase {
         XCTAssertTrue(store.list().isEmpty)
     }
 
+    func testPruningGoesByNameAndLeavesOtherFilesAlone() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = SnapshotStore(dir: dir), now = Date(), config = WorkspaceConfig.initial()
+        func save(daysAgo: Double, minutes: Double = 0, auto: Bool = true) throws -> String {
+            let date = Calendar.current.startOfDay(for: now).addingTimeInterval(43_200 - daysAgo * 86_400 - minutes * 60)
+            return try store.save(Snapshot(date: date, auto: auto, workspaces: config, session: SessionState(windows: []))).id
+        }
+        let recent = try [save(daysAgo: 1), save(daysAgo: 1, minutes: 5)]
+        let newestOfItsDay = try save(daysAgo: 3), olderThatDay = try save(daysAgo: 3, minutes: 5)
+        let old = try save(daysAgo: 40), taken = try save(daysAgo: 40, auto: false)
+        try Data("{}".utf8).write(to: dir.appendingPathComponent("mine-auto.json"))
+        store.prune(keepAuto: 2, now: now)
+        let left = Set(try FileManager.default.contentsOfDirectory(atPath: dir.path).map { String($0.dropLast(5)) })
+        XCTAssertEqual(left, Set(recent + [newestOfItsDay, taken, "mine-auto"]))
+        XCTAssertFalse(left.contains(olderThatDay) || left.contains(old))
+    }
+
+    func testClosedTabsAreThereToReopenAtOnce() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = try HistoryStore(url: dir.appendingPathComponent("history.sqlite"))
+        for i in 0..<30 {
+            store.addClosed(RecoveryRecord(saved: SavedNode(TabNode.tab(URL(string: "https://a.test/\(i)")!)), workspaceID: UUID(),
+                                           parentID: nil, index: i, reason: .closed, createdAt: Date(timeIntervalSinceNow: Double(i))))
+        }
+        XCTAssertEqual(store.latestClosedRecovery()?.index, 29)
+        XCTAssertEqual(store.recovery(reason: .closed).count, 30)
+    }
+
     func testHistoryFlushCheckpointsAndTruncatesWAL() throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)

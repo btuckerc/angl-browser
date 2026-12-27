@@ -137,7 +137,6 @@ final class Tab: NSObject, WKNavigationDelegate, WKUIDelegate {
 
     func reload(fromOrigin: Bool) {
         guard let wv = webView else { load(); return }
-        applied = Applied()
         if wv.url == nil, let u = node.url { navigate(u); return }
         _ = fromOrigin ? wv.reloadFromOrigin() : wv.reload()
     }
@@ -148,7 +147,7 @@ final class Tab: NSObject, WKNavigationDelegate, WKUIDelegate {
     func makeWebView(configuration: WKWebViewConfiguration?) -> AnglWebView {
         let cfg = configuration ?? browser.web.configuration(container: container, settings: browser.settings)
         if configuration != nil { cfg.userContentController = WKUserContentController() }
-        let wv = AnglWebView(frame: .zero, configuration: cfg)
+        let wv = AnglWebView(frame: NSRect(origin: .zero, size: owner.pageSize), configuration: cfg)
         wv.tab = self
         wv.navigationDelegate = self
         wv.uiDelegate = self
@@ -160,13 +159,15 @@ final class Tab: NSObject, WKNavigationDelegate, WKUIDelegate {
         // its opener can write straight into the initial document.
         wv.setValue(configuration != nil, forKey: "drawsBackground")
         webView = wv
+        applied.handlers = handlers(isInternal: false, isTwitch: false)
         installHandlers(isInternal: false, isTwitch: false)
         observers = [
             wv.observe(\.title, options: [.new]) { [weak self] wv, _ in
                 MainActor.assumeIsolated {
                     guard let self, let t = wv.title, !t.isEmpty else { return }
-                    self.node.title = t
                     if let u = wv.url, !self.showsError { self.browser.history?.updateTitle(url: u, title: t) }
+                    guard t != self.node.title else { return }
+                    self.node.title = t
                     self.owner.tabChanged(self)
                 }
             },
@@ -194,6 +195,10 @@ final class Tab: NSObject, WKNavigationDelegate, WKUIDelegate {
                     self.owner.tabChanged(self)
                     self.owner.progressChanged(self)
                 }
+            },
+            // The window may have changed meanwhile, which a page in WebKit's full screen is left out of.
+            wv.observe(\.fullscreenState, options: [.new]) { [weak self] wv, _ in
+                MainActor.assumeIsolated { if wv.fullscreenState == .notInFullscreen { self?.owner.root.needsLayout = true } }
             },
             wv.observe(\.canGoBack, options: [.new]) { [weak self] _, _ in
                 MainActor.assumeIsolated { if let self, self.owner.active === self { self.owner.navBar.update() } }
@@ -261,6 +266,11 @@ final class Tab: NSObject, WKNavigationDelegate, WKUIDelegate {
         }
     }
 
+    /// What `installHandlers` goes by.
+    private func handlers(isInternal: Bool, isTwitch: Bool) -> String {
+        "\(isInternal)|\(isTwitch)|\(Passwords.shared.enabled)|\(browser.settings.twitch.emotes)|\(browser.settings.content.fullscreen != .native)"
+    }
+
     private func prepareBlockerIfNeeded(for url: URL) {
         guard ["http", "https"].contains(url.scheme?.lowercased() ?? "") else { return }
         let p = browser.policy(for: url)
@@ -284,7 +294,7 @@ final class Tab: NSObject, WKNavigationDelegate, WKUIDelegate {
         let nightAudio = content.nightAudio
         let youtubeFrames = content.youtubeFrames && InjectedScripts.isYouTube(url)
         let blocker = browser.web.blocker
-        let lists = "\(p.blocker)|\(p.blockRemoteFonts)|\(blocker.lists.count)|\(blocker.manifest?.generated.timeIntervalSince1970 ?? 0)|\(blocker.fontList != nil)|\(youtubeFrames && blocker.youtubeList != nil)"
+        let lists = "\(p.blocker)|\(p.blockRemoteFonts)|\(blocker.lists.count)|\(blocker.stateGeneration)|\(blocker.fontList != nil)|\(youtubeFrames && blocker.youtubeList != nil)"
         if lists != applied.lists {
             applied.lists = lists
             blocker.apply(p, youtubeFrames: youtubeFrames, to: c)
@@ -297,7 +307,7 @@ final class Tab: NSObject, WKNavigationDelegate, WKUIDelegate {
         }
         nightAudioInstalled = nightAudio && p.javascript
         youtubeFramesInstalled = youtubeFrames
-        let handlers = "\(isInternal)|\(isTwitch)|\(Passwords.shared.enabled)|\(twitch.emotes)|\(content.fullscreen != .native)"
+        let handlers = handlers(isInternal: isInternal, isTwitch: isTwitch)
         if handlers != applied.handlers {
             applied.handlers = handlers
             // Without the bridge the open page could no longer say it left: end it first.
@@ -312,7 +322,6 @@ final class Tab: NSObject, WKNavigationDelegate, WKUIDelegate {
         let hadNightAudio = nightAudioInstalled
         let hadYouTubeFrames = youtubeFramesInstalled
         let wasHidden = policy?.hidden ?? []
-        applied = Applied()
         if let u = webView?.url {
             if ["http", "https"].contains(u.scheme?.lowercased() ?? "") {
                 let p = browser.policy(for: u)
@@ -890,7 +899,7 @@ final class Tab: NSObject, WKNavigationDelegate, WKUIDelegate {
     @objc(_webViewFullscreenMayReturnToInline:)
     func webViewFullscreenMayReturnToInline(_ webView: WKWebView) {
         autoPictureInPicture = false
-        if webView.window == nil { owner.activate(self) }
+        if !owner.isShown(self) { owner.activate(self) }
         guard let window = owner.window else { return }
         if NSApp.isHidden { NSApp.unhide(nil) }
         if window.isMiniaturized { window.deminiaturize(nil) }
@@ -1030,6 +1039,63 @@ final class AnglWebView: WKWebView {
     var isReading = false
     /// Split view: a click in a pane focuses it.
     var onPaneFocus: (() -> Void)?
+
+    /// It has been on screen, so there is something to show of it.
+    var wasShown = false
+    /// In view in its window, not behind other tabs.
+    var isShown: Bool { superview != nil && !isHidden }
+    /// The page has the screen through WebKit, which has moved the view into a window of its own.
+    var inNativeFullScreen: Bool { fullscreenState != .notInFullscreen }
+
+    // MARK: Under the sidebar
+
+    /// How much of the page's left edge the pinned sidebar covers. The page lies beneath it at a constant size and
+    /// WebKit lays it out beside it, as in Safari: moving the page over and laying it out again reach the screen
+    /// together. Resizing the view instead shows the old layout at the new place until the page has caught up.
+    private(set) var cover: CGFloat = 0
+    /// The part of the page that isn't covered.
+    var pageRect: NSRect { NSRect(x: bounds.minX + cover, y: bounds.minY, width: max(0, bounds.width - cover), height: bounds.height) }
+
+    /// The same for a snapshot, which counts from the page's own corner.
+    var snapshotRect: NSRect { NSRect(origin: .zero, size: pageRect.size) }
+
+    private static let setInsets = NSSelectorFromString("_setObscuredContentInsets:immediate:")
+    private static let setAutomatic = NSSelectorFromString("_setAutomaticallyAdjustsContentInsets:")
+    static let canCover = WKWebView.instancesRespond(to: setInsets) && WKWebView.instancesRespond(to: setAutomatic)
+
+    func setCover(_ width: CGFloat) {
+        guard width != cover, Self.canCover else { return }
+        typealias Flag = @convention(c) (AnyObject, Selector, Bool) -> Void
+        typealias Insets = @convention(c) (AnyObject, Selector, NSEdgeInsets, Bool) -> Void
+        // Else WebKit may put its own insets back.
+        if cover == 0 { unsafeBitCast(method(for: Self.setAutomatic), to: Flag.self)(self, Self.setAutomatic, false) }
+        cover = width
+        unsafeBitCast(method(for: Self.setInsets), to: Insets.self)(self, Self.setInsets, NSEdgeInsets(top: 0, left: width, bottom: 0, right: 0), true)
+    }
+
+    /// Fills `rect` of its superview, and reaches `cover` further left, under the sidebar.
+    func fit(_ rect: NSRect, cover: CGFloat) {
+        setCover(cover)
+        let frame = Self.frame(rect, cover)
+        if self.frame != frame { self.frame = frame }
+    }
+
+    func fits(_ rect: NSRect, cover: CGFloat) -> Bool { self.cover == cover && frame == Self.frame(rect, cover) }
+
+    private static func frame(_ r: NSRect, _ cover: CGFloat) -> NSRect {
+        NSRect(x: r.minX - cover, y: r.minY, width: r.width + cover, height: r.height)
+    }
+
+    /// After what was asked of the page so far is on screen, or `limit` seconds.
+    func afterNextUpdate(limit: TimeInterval, _ done: @escaping @MainActor () -> Void) {
+        var finished = false
+        let once = { @MainActor in if !finished { finished = true; done() } }
+        let name = NSSelectorFromString("_doAfterNextPresentationUpdate:")
+        guard responds(to: name) else { once(); return }
+        let block: @convention(block) () -> Void = { MainActor.assumeIsolated { once() } }
+        perform(name, with: block)
+        DispatchQueue.main.asyncAfter(deadline: .now() + limit) { MainActor.assumeIsolated { once() } }
+    }
 
     override func mouseDown(with event: NSEvent) {
         onPaneFocus?()

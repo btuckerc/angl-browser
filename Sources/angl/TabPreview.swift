@@ -66,7 +66,7 @@ final class TabPreview {
 
     private func request(_ node: TabNode, in view: NSView, rect: NSRect) {
         // A detached page retains its last viewport. A never-shown or sleeping tab only gets text.
-        guard !capturing, let page = owner?.liveTab(node)?.webView, page.superview == nil,
+        guard !capturing, let page = owner?.liveTab(node)?.webView, page.wasShown, !page.isShown,
               page.url == url, url?.scheme == "https" || url?.scheme == "http",
               let config = Self.configuration(for: page) else {
             show(node, in: view, rect: rect, image: nil)
@@ -87,12 +87,12 @@ final class TabPreview {
 
     private static let width: CGFloat = 240
 
-    static func configuration(for page: WKWebView) -> WKSnapshotConfiguration? {
-        guard !page.isLoading, page.bounds.width >= width, page.bounds.height > 0 else { return nil }
+    static func configuration(for page: AnglWebView) -> WKSnapshotConfiguration? {
+        guard !page.isLoading, page.pageRect.width >= width, page.bounds.height > 0 else { return nil }
         let config = WKSnapshotConfiguration()
         config.afterScreenUpdates = false
         config.snapshotWidth = NSNumber(value: Double(width))
-        var rect = page.bounds
+        var rect = page.snapshotRect
         rect.size.height = min(rect.height, rect.width * 0.6)
         config.rect = rect
         return config

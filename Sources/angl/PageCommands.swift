@@ -108,7 +108,6 @@ enum PageCommands {
             return ["items": try json(b.snapshots.list())]
         case "snapshots.take":
             guard let info = b.takeSnapshot(auto: false) else { throw Failure(message: "snapshot failed") }
-            b.post(.anglSnapshots)
             return ["item": try json(info)]
         case "snapshots.open":
             b.openSnapshot(try b.snapshots.load(id: try string(args, "id")))
@@ -132,7 +131,6 @@ enum PageCommands {
                 var copy = snap
                 copy.auto = false
                 _ = try b.snapshots.save(copy)
-                b.post(.anglSnapshots)
             }
             return [:]
 
@@ -196,11 +194,11 @@ enum PageCommands {
             var all = Paths.existingProfiles()
             if !all.contains(b.paths.profile) { all.append(b.paths.profile) }
             return ["current": b.paths.profile, "items": all.sorted()]
-        case "profiles.open", "profiles.create":
+        case "profiles.open":
             let name = try string(args, "name").lowercased()
             guard Paths.isValidProfileName(name) else { throw Failure(message: "use a-z, 0-9, - or _") }
             try Paths(profile: name).ensureDirectories()
-            if cmd == "profiles.open" { try Profiles.launch(name) }
+            try Profiles.launch(name)
             return [:]
 
         case "about.info":

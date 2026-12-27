@@ -9,8 +9,6 @@ extension Notification.Name {
     static let anglWorkspaces = Notification.Name("angl.workspaces")
     static let anglSites = Notification.Name("angl.sites")
     static let anglDownloads = Notification.Name("angl.downloads")
-    static let anglBlocking = Notification.Name("angl.blocking")
-    static let anglSnapshots = Notification.Name("angl.snapshots")
     static let anglUserCSS = Notification.Name("angl.usercss")
     static let anglBookmarks = Notification.Name("angl.bookmarks")
     static let anglPower = Notification.Name("angl.power")
@@ -315,12 +313,17 @@ final class Browser {
 
     var sessionState: SessionState { SessionState(windows: windows.map { $0.saved() }) }
 
+    private let saving = DispatchQueue(label: "angl.session", qos: .utility)
+
+    /// Encoding and writing happen behind the scenes, one after another. `wait`: angl is quitting.
     @discardableResult
-    func saveSession() -> SessionState {
+    func saveSession(wait: Bool = false) -> SessionState {
         pendingSave?.invalidate()
         pendingSave = nil
         let state = sessionState
-        try? JSONFile.write(state, to: paths.sessionFile)
+        let file = paths.sessionFile
+        saving.async { try? JSONFile.write(state, to: file) }
+        if wait { saving.sync {} }
         return state
     }
 
@@ -374,7 +377,7 @@ final class Browser {
     func willTerminate() {
         AgentShare.shared.stop(quietly: true)
         for w in windows { w.closePeek(attach: false) }
-        let state = saveSession()
+        let state = saveSession(wait: true)
         history?.flush()
         _ = takeSnapshot(auto: true, captured: state)
     }
@@ -529,7 +532,9 @@ final class Browser {
     }
 
     func updateSite(_ url: URL, _ change: (inout SiteOverrides) -> Void) {
+        let was = sites
         sites.update(url, change)
+        guard sites != was else { return }
         try? JSONFile.write(sites, to: paths.sitesFile)
         post(.anglSites)
     }

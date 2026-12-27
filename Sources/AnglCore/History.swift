@@ -264,37 +264,44 @@ public final class HistoryStore: @unchecked Sendable {
     }
     /// Persist a recoverable tab. Closed-tab records are a bounded stack; archives are retained.
     public func addRecovery(_ record: RecoveryRecord, closedLimit: Int = 200) throws {
-        try queue.sync {
-            guard let db else { throw Self.databaseError(nil) }
-            let payload = try JSONEncoder().encode(record)
-            guard sqlite3_exec(db, "BEGIN IMMEDIATE", nil, nil, nil) == SQLITE_OK else {
-                throw Self.databaseError(db)
+        try queue.sync { try insert(record, closedLimit: closedLimit) }
+    }
+
+    /// The same without waiting for the disk, for tabs closing now. Whatever reads them next waits its turn.
+    public func addClosed(_ record: RecoveryRecord) {
+        queue.async { [self] in try? insert(record, closedLimit: 200) }
+    }
+
+    private func insert(_ record: RecoveryRecord, closedLimit: Int) throws {
+        guard let db else { throw Self.databaseError(nil) }
+        let payload = try JSONEncoder().encode(record)
+        guard sqlite3_exec(db, "BEGIN IMMEDIATE", nil, nil, nil) == SQLITE_OK else {
+            throw Self.databaseError(db)
+        }
+        do {
+            var statement: OpaquePointer?
+            let sql = "INSERT INTO recovery (id,reason,created_at,url,title,payload) VALUES (?,?,?,?,?,?)"
+            guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else { throw Self.databaseError(db) }
+            defer { sqlite3_finalize(statement) }
+            bind(statement, values: [record.id.uuidString, record.reason.rawValue,
+                                     record.createdAt.timeIntervalSince1970, record.saved.url ?? "", record.saved.customTitle ?? record.saved.title])
+            _ = payload.withUnsafeBytes { bytes in
+                sqlite3_bind_blob(statement, 6, bytes.baseAddress, Int32(payload.count),
+                                  unsafeBitCast(-1, to: sqlite3_destructor_type.self))
             }
-            do {
-                var statement: OpaquePointer?
-                let sql = "INSERT INTO recovery (id,reason,created_at,url,title,payload) VALUES (?,?,?,?,?,?)"
-                guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else { throw Self.databaseError(db) }
-                defer { sqlite3_finalize(statement) }
-                bind(statement, values: [record.id.uuidString, record.reason.rawValue,
-                                         record.createdAt.timeIntervalSince1970, record.saved.url ?? "", record.saved.customTitle ?? record.saved.title])
-                _ = payload.withUnsafeBytes { bytes in
-                    sqlite3_bind_blob(statement, 6, bytes.baseAddress, Int32(payload.count),
-                                      unsafeBitCast(-1, to: sqlite3_destructor_type.self))
-                }
-                guard sqlite3_step(statement) == SQLITE_DONE else { throw Self.databaseError(db) }
-                if record.reason == .closed {
-                    var prune: OpaquePointer?
-                    guard sqlite3_prepare_v2(db, "DELETE FROM recovery WHERE id IN (SELECT id FROM recovery WHERE reason='closed' ORDER BY created_at DESC LIMIT -1 OFFSET ?)", -1, &prune, nil) == SQLITE_OK else { throw Self.databaseError(db) }
-                    sqlite3_bind_int64(prune, 1, Int64(max(0, closedLimit)))
-                    let status = sqlite3_step(prune)
-                    sqlite3_finalize(prune)
-                    guard status == SQLITE_DONE else { throw Self.databaseError(db) }
-                }
-                guard sqlite3_exec(db, "COMMIT", nil, nil, nil) == SQLITE_OK else { throw Self.databaseError(db) }
-            } catch {
-                sqlite3_exec(db, "ROLLBACK", nil, nil, nil)
-                throw error
+            guard sqlite3_step(statement) == SQLITE_DONE else { throw Self.databaseError(db) }
+            if record.reason == .closed {
+                var prune: OpaquePointer?
+                guard sqlite3_prepare_v2(db, "DELETE FROM recovery WHERE id IN (SELECT id FROM recovery WHERE reason='closed' ORDER BY created_at DESC LIMIT -1 OFFSET ?)", -1, &prune, nil) == SQLITE_OK else { throw Self.databaseError(db) }
+                sqlite3_bind_int64(prune, 1, Int64(max(0, closedLimit)))
+                let status = sqlite3_step(prune)
+                sqlite3_finalize(prune)
+                guard status == SQLITE_DONE else { throw Self.databaseError(db) }
             }
+            guard sqlite3_exec(db, "COMMIT", nil, nil, nil) == SQLITE_OK else { throw Self.databaseError(db) }
+        } catch {
+            sqlite3_exec(db, "ROLLBACK", nil, nil, nil)
+            throw error
         }
     }
 

@@ -69,13 +69,17 @@ public final class SnapshotStore {
         return Stamp(modified: date, size: size, fileID: id)
     }
 
-    /// Saves a snapshot using a UTC timestamp filename.
-    public func save(_ snapshot: Snapshot) throws -> SnapshotInfo {
+    private static var names: DateFormatter {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.timeZone = TimeZone(secondsFromGMT: 0)
         formatter.dateFormat = "yyyy-MM-dd'T'HH-mm-ss"
-        let id = formatter.string(from: snapshot.date) + (snapshot.auto ? "-auto" : "")
+        return formatter
+    }
+
+    /// Saves a snapshot using a UTC timestamp filename.
+    public func save(_ snapshot: Snapshot) throws -> SnapshotInfo {
+        let id = Self.names.string(from: snapshot.date) + (snapshot.auto ? "-auto" : "")
         try JSONFile.write(snapshot, to: dir.appendingPathComponent(id + ".json"))
         return SnapshotInfo(id: id, date: snapshot.date, auto: snapshot.auto,
                             windows: snapshot.session.windows.count,
@@ -93,12 +97,17 @@ public final class SnapshotStore {
     /// Deletes a snapshot by file stem.
     public func delete(id: String) { try? FileManager.default.removeItem(at: dir.appendingPathComponent(id + ".json")) }
 
-    /// Keeps recent automatic snapshots and the newest automatic snapshot for each of 30 days.
-    public func prune(keepAuto: Int) {
-        let automatic = list().filter(\.auto)
+    /// Keeps recent automatic snapshots and the newest automatic snapshot for each of 30 days. Goes by the names
+    /// `save` gives, without reading the files; one named otherwise stays.
+    public func prune(keepAuto: Int, now: Date = Date()) {
+        let suffix = "-auto", names = Self.names
+        let automatic = files.compactMap { url -> (id: String, date: Date)? in
+            let id = url.deletingPathExtension().lastPathComponent
+            guard id.hasSuffix(suffix), let date = names.date(from: String(id.dropLast(suffix.count))) else { return nil }
+            return (id, date)
+        }.sorted { $0.date > $1.date }
         let retained = Set(automatic.prefix(max(0, keepAuto)).map(\.id))
         let calendar = Calendar(identifier: .gregorian)
-        let now = Date()
         var days = Set<Date>()
         for item in automatic {
             let newestToday = days.insert(calendar.startOfDay(for: item.date)).inserted

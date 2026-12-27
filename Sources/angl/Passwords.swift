@@ -868,16 +868,16 @@ final class Passwords: NSObject {
     /// Picker anchor in screen coordinates. `exact` = rect is relative to the top viewport
     /// (main frame, or same-origin frames that could add their offsets); otherwise fall back to
     /// the top of the web view.
-    private func anchorRect(_ r: [String: Double], exact: Bool, in wv: WKWebView) -> NSRect {
-        let z = wv.pageZoom * wv.magnification
+    private func anchorRect(_ r: [String: Double], exact: Bool, in wv: AnglWebView) -> NSRect {
+        let page = wv.pageRect, z = wv.pageZoom * wv.magnification
         var rect: NSRect
         if exact {
             let x = (r["x"] ?? 0) * z, y = (r["y"] ?? 0) * z, w = (r["width"] ?? 0) * z, h = (r["height"] ?? 0) * z
-            rect = NSRect(x: x, y: wv.isFlipped ? y : wv.bounds.height - y - h, width: w, height: h)
+            rect = NSRect(x: page.minX + x, y: wv.isFlipped ? y : wv.bounds.height - y - h, width: w, height: h)
         } else {
-            rect = NSRect(x: wv.bounds.midX - 160, y: wv.isFlipped ? 8 : wv.bounds.height - 9, width: 320, height: 1)
+            rect = NSRect(x: page.midX - 160, y: wv.isFlipped ? 8 : wv.bounds.height - 9, width: 320, height: 1)
         }
-        rect = rect.intersection(wv.bounds).isNull ? NSRect(x: wv.bounds.midX - 160, y: wv.bounds.midY, width: 320, height: 1) : rect
+        rect = rect.intersection(page).isNull ? NSRect(x: page.midX - 160, y: wv.bounds.midY, width: 320, height: 1) : rect
         guard let window = wv.window else { return .zero }
         return window.convertToScreen(wv.convert(rect, to: nil))
     }

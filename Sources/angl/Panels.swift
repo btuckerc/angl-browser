@@ -668,6 +668,8 @@ final class SitePanel: NSPanel, NSWindowDelegate {
         let target = SliderTarget { [weak self, weak row] v in
             guard let self, let url = self.url else { return }
             let rounded = v.rounded()
+            // A drag reports every point; what is kept changes 30 times at most.
+            guard rounded != (self.siteTab.policy?.volumeDB ?? 0) else { return }
             Browser.shared.updateSite(url) { $0.volumeDB = rounded == 0 ? nil : rounded }
             self.siteTab.invalidatePolicy()
             self.siteTab.applyVolume()

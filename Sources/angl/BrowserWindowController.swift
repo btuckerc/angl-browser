@@ -179,7 +179,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
             w.sidebar.updateFooter()
             // Only attached pages (including either split pane) need live updates.
             for case let page as AnglWebView in w.content.subviews
-            where page.url?.scheme == InternalPages.scheme && page.url?.host == "downloads" {
+            where page.isShown && page.url?.scheme == InternalPages.scheme && page.url?.host == "downloads" {
                 page.evaluateJavaScript("window.anglEvent?.('downloads')")
             }
         }
@@ -249,7 +249,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         tree.insert(node)
         let t = tab(node)
         if activate { self.activate(t) } else if url != nil { t.openedByClick = true; t.load() }
-        sidebar.reload()
+        sidebar.reloadIfStale()
         browser.markSessionDirty()
         return t
     }
@@ -283,7 +283,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
             child.navigate(url)
         }
         if activate { self.activate(child) }
-        sidebar.reload()
+        sidebar.reloadIfStale()
         browser.markSessionDirty()
         return child
     }
@@ -325,16 +325,17 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
             let otherTab = tab(other)
             if otherTab.url != nil { otherTab.load() }
         }
+        // Before the page is shown, so that it is laid out once.
+        if findVisible {
+            if let wv = previous?.webView { findBar.clearHighlights(in: wv) }
+            findBar.isHidden = true
+            root.layoutPanes(animated: false)
+        }
         attachActive()
         if previous !== t { switchPictureInPicture(from: previous, to: t) }
         if previous !== t, navBar.editing, !navBar.typed, let wv = t.webView { window?.makeFirstResponder(wv) }
         if expanded || splits[workspaceID] != nil { sidebar.reload() } else { sidebar.activeChanged(from: previous?.node) }
         sitePanel?.close()
-        if !findBar.isHidden {
-            if let wv = previous?.webView { findBar.clearHighlights(in: wv) }
-            findBar.isHidden = true
-            root.needsLayout = true
-        }
         browser.markSessionDirty()
     }
 
@@ -416,8 +417,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         let members = split.map { [$0.first, $0.second] } ?? shownNode.map { [$0.id] } ?? []
         peek?.attach()
         for (id, t) in tabs where t !== peek?.tab {
-            guard members.contains(id), let wv = t.webView else { t.webView?.removeFromSuperview(); continue }
-            if wv.superview !== content { content.addSubview(wv, positioned: .below, relativeTo: status) }
+            guard members.contains(id), let wv = t.webView else { conceal(t.webView); continue }
             wv.autoresizingMask = []
             wv.onPaneFocus = { [weak self, weak t] in
                 guard let self, let t, t !== self.active else { return }
@@ -442,13 +442,24 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         updateWindowTitle()
     }
 
+    /// A page behind others stays in the window, hidden: to the page it is as if it were gone, but WebKit holds up the
+    /// whole app for as long as a busy page needs to come back into a window (up to 250 ms), and not for a hidden one.
+    private func conceal(_ page: AnglWebView?) {
+        guard let page else { return }
+        guard page.superview === content else { page.removeFromSuperview(); return }
+        guard !page.isHidden else { return }
+        // Else AppKit hands the keyboard to whichever view comes next.
+        if let holder = window?.firstResponder as? NSView, holder.isDescendant(of: page) { window?.makeFirstResponder(nil) }
+        page.isHidden = true
+    }
+
     /// Hidden on screen; VoiceOver, Mission Control and the Dock name the window after its page.
     private func updateWindowTitle() {
         let title = active.map { titleForTab($0.node, live: $0) } ?? "angl"
         guard window?.title != title else { return }
         window?.title = title
         // AppKit puts the window buttons back in its own place when it lays the title out.
-        DispatchQueue.main.async { [weak self] in self?.root.needsLayout = true }
+        DispatchQueue.main.async { [weak self] in self?.placeWindowButtons() }
     }
 
     private func collapseSplit(containing ids: Set<UUID>, workspace ws: UUID) {
@@ -525,7 +536,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
             if remember, n.isFolder ? subtree && n.subtree.contains(where: { $0.url != nil }) : (subtree ? n.subtree : [n]).contains(where: { $0.url != nil }) {
                 var saved = SavedNode(n)
                 if !subtree { saved.children = nil }
-                try? browser.history?.addRecovery(RecoveryRecord(
+                browser.history?.addClosed(RecoveryRecord(
                     saved: saved, workspaceID: ws, parentID: parent === tr.root ? nil : parent?.id,
                     index: pin ?? parent?.children.firstIndex { $0 === n } ?? 0, reason: .closed, pinned: pin == nil ? nil : true))
             }
@@ -538,7 +549,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
             else if paletteMode { active = nil; attachActive(); openAddressPalette(prefill: nil, newTab: true) }
             else { openTab(nil, activate: true); focusURLField() }
         }
-        sidebar.reload()
+        sidebar.reloadIfStale()
         browser.markSessionDirty()
     }
 
@@ -587,7 +598,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         let restored = saved.makeNode(into: tr, under: parent, at: record.pinned == true ? nil : record.index)
         if record.pinned == true { tr.pin(restored, at: record.index) }
         if let first = restored.subtree.first(where: { !$0.isFolder }) { activate(tab(first)) }
-        sidebar.reload()
+        sidebar.reloadIfStale()
         browser.markSessionDirty()
         return true
     }
@@ -813,7 +824,6 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
             if let t = tabs[n.id], t.isLoaded { let u = t.url; t.unload(); n.interactionState = nil; if let u { t.navigate(u) } }
         }
         if wasActive {
-            active?.webView?.removeFromSuperview()
             active = nil
             if let next { activate(tab(next)) } else { openTab(nil, activate: true) }
         }
@@ -859,7 +869,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         under.collapsed = false
         tabs[node.id] = view.tab
         activate(view.tab)
-        sidebar.reload()
+        sidebar.reloadIfStale()
         browser.markSessionDirty()
     }
 
@@ -869,7 +879,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         let t = view.tab
         t.captureState()
         if remember, t.url != nil {
-            try? browser.history?.addRecovery(RecoveryRecord(
+            browser.history?.addClosed(RecoveryRecord(
                 saved: SavedNode(t.node), workspaceID: workspaceID, parentID: tree.isPinned(view.under) ? nil : view.under.id,
                 index: view.under.children.count, reason: .closed))
         }
@@ -1054,7 +1064,6 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
             Passwords.shared.pageHidden(in: previous)
         }
         stampSplitPanes(in: workspaceID)
-        active?.webView?.removeFromSuperview()
         active = nil
         workspaceID = id
         showWorkspace(id, activating: t)
@@ -1148,7 +1157,6 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
             trees[id] = nil
         }
         if cfg.workspace(workspaceID) == nil {
-            active?.webView?.removeFromSuperview()
             active = nil
             workspaceID = cfg.workspaces[0].id
             showWorkspace(workspaceID)
@@ -1245,7 +1253,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
 
     func navigationCommitted(in t: Tab) {
         guard t === active else { return }
-        UserDefaults.standard.set(true, forKey: "angl.hintSeen")
+        if !UserDefaults.standard.bool(forKey: "angl.hintSeen") { UserDefaults.standard.set(true, forKey: "angl.hintSeen") }
         attachActive()
         status.show(nil, from: t)
         if let p = t.policy, !p.javascript, t.url?.scheme != InternalPages.scheme {
@@ -1523,6 +1531,18 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         sidebarHidden.toggle()
         peeking = false
         sidebar.updatePaletteHeader()
+        // Going away, it uncovers the page only once the page is laid out for that.
+        leaving += 1
+        if sidebarHidden, let page = shownPages.first, page.cover > 0 {
+            let turn = leaving
+            sidebarLeaves = true
+            root.layoutPanes(animated: false)
+            page.afterNextUpdate(limit: 0.15) { [weak self] in
+                guard let self, leaving == turn else { return }
+                sidebarLeaves = false
+                root.layoutPanes(animated: false)
+            }
+        } else { sidebarLeaves = false }
         root.needsLayout = true
         browser.markSessionDirty()
     }
@@ -1593,6 +1613,55 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
 
     // MARK: Layout
 
+    /// The sidebar has been closed and stays in view until the page has taken its place.
+    private var sidebarLeaves = false
+    private var leaving = 0
+    /// What the pinned sidebar covers of the page (`AnglWebView.cover`).
+    private var pageCover: CGFloat = 0
+    /// The pages on screen, left to right.
+    private var shownPages: [AnglWebView] {
+        let ids = browser.settings.tabs.splitView ? splits[workspaceID].map { [$0.first, $0.second] } : nil
+        return (ids ?? shownNode.map { [$0.id] } ?? []).compactMap { tabs[$0]?.webView }
+    }
+
+    /// Puts a page in view. Beside the sidebar it reaches under it.
+    private func place(_ page: AnglWebView?, _ r: NSRect, cover: CGFloat = 0) {
+        // WebKit has it in a window of its own, and puts it back as it was.
+        guard let page, !page.inNativeFullScreen else { return }
+        page.fit(r, cover: cover)
+        page.isHidden = false
+        page.wasShown = true
+        if page.superview !== content { content.addSubview(page, positioned: .below, relativeTo: status) }
+    }
+
+    private var refit: Timer?
+
+    /// Once the window or sidebar has settled, the pages last looked at are laid out for it where they are, hidden.
+    /// Else going back to one shows it at the old size first, and a page like YouTube takes 200 ms to catch up.
+    private func refitHiddenPages() {
+        guard !isSplit, pageFullscreen == nil else { return }
+        func stale() -> [AnglWebView] {
+            byRecency(tabs.values.map(\.node)).prefix(8).compactMap { tabs[$0.id]?.webView }
+                .filter { $0.isHidden && $0.superview === content && !$0.fits(content.bounds, cover: pageCover) }
+        }
+        refit?.invalidate()
+        refit = nil
+        guard !stale().isEmpty else { return }
+        refit = Timer.scheduledTimer(withTimeInterval: 0.4, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, !self.isSplit, self.pageFullscreen == nil else { return }
+                for page in stale() {
+                    page.fit(self.content.bounds, cover: self.pageCover)
+                    // youtube-resize.js
+                    if InjectedScripts.isYouTube(page.url) { page.evaluateJavaScript("dispatchEvent(new Event('anglresize'))", in: nil, in: .page) { _ in } }
+                }
+            }
+        }
+    }
+
+    /// The size a page gets when it is shown, so that one loading behind others needs no second layout.
+    var pageSize: NSSize { content.bounds.size }
+
     private func layoutContentPanes() {
         if let peek {
             peek.frame = content.bounds
@@ -1603,8 +1672,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         guard pageFullscreen == nil, browser.settings.tabs.splitView, let s = splits[workspaceID],
               let first = tree.node(s.first).flatMap({ tabs[$0.id]?.webView }),
               let second = tree.node(s.second).flatMap({ tabs[$0.id]?.webView }) else {
-            shown?.frame = content.bounds
-            shown?.isHidden = false
+            place(shown, content.bounds, cover: pageCover)
             if pageFullscreen != nil { for wv in content.subviews where wv is AnglWebView && wv !== shown { wv.isHidden = true } }
             splitDivider.isHidden = true
             paneMarker.isHidden = true
@@ -1612,23 +1680,24 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         }
         let dividerWidth: CGFloat = 5
         let leftWidth = ((content.bounds.width - dividerWidth) * s.ratio).rounded()
-        first.frame = NSRect(x: 0, y: 0, width: leftWidth, height: content.bounds.height)
-        second.frame = NSRect(x: leftWidth + dividerWidth, y: 0,
-                              width: content.bounds.width - leftWidth - dividerWidth, height: content.bounds.height)
-        first.isHidden = false
-        second.isHidden = false
+        let left = NSRect(x: 0, y: 0, width: leftWidth, height: content.bounds.height)
+        let right = NSRect(x: leftWidth + dividerWidth, y: 0,
+                           width: content.bounds.width - leftWidth - dividerWidth, height: content.bounds.height)
+        place(first, left, cover: pageCover)
+        place(second, right)
         splitDivider.frame = NSRect(x: leftWidth, y: 0, width: dividerWidth, height: content.bounds.height)
         splitDivider.fill = style.base; splitDivider.borderColor = style.border
         splitDivider.isHidden = false
-        if peek == nil { content.addSubview(splitDivider, positioned: .above, relativeTo: nil) }
         // A 1 pt accent outline around the focused pane.
-        let focused = s.focused == s.first ? first.frame : second.frame
+        let focused = s.focused == s.first ? left : right
         paneMarker.fill = nil
         paneMarker.borderColor = style.accent
         paneMarker.edges = .all
         paneMarker.frame = focused
         paneMarker.isHidden = false
-        if peek == nil { content.addSubview(paneMarker, positioned: .above, relativeTo: nil) }
+        if peek == nil, Array(content.subviews.suffix(2)) != [splitDivider, paneMarker] {
+            for v: NSView in [splitDivider, paneMarker] { content.addSubview(v, positioned: .above, relativeTo: nil) }
+        }
     }
 
     func layoutPanes(in bounds: NSRect, animated: Bool) {
@@ -1654,10 +1723,10 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         }
 
         let sideW = sidebarWidth
-        let sideX: CGFloat = showSidebar ? 0 : -sideW
+        let sideX: CGFloat = showSidebar || sidebarLeaves ? 0 : -sideW
         let sidebarY: CGFloat = paletteMode && !little ? 0 : navH + littleH
         // Keep the sidebar visible until the slide-out finishes.
-        if showSidebar || !animated { sidebar.isHidden = !showSidebar }
+        if showSidebar || !animated { sidebar.isHidden = !showSidebar && !sidebarLeaves }
         set(sidebar, NSRect(x: sideX, y: sidebarY, width: sideW, height: bounds.height - sidebarY))
         if !showSidebar { sidebar.preview?.cancel() }
         sidebar.paletteHeaderVisible = paletteMode
@@ -1675,9 +1744,12 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
             bar.frame = NSRect(x: contentX, y: y, width: max(0, bounds.width - contentX - inset), height: 28)
             y += 28
         }
+        // Not beside an outline, which clips the page to its frame.
+        pageCover = showSidebar && !overlay && inset == 0 && placement != .content && AnglWebView.canCover ? sideW : 0
         set(content, NSRect(x: contentX, y: y, width: max(0, bounds.width - contentX - inset), height: max(0, bounds.height - y - inset)))
         blank.frame = content.bounds
         layoutContentPanes()
+        refitHiddenPages()
         status.reposition(in: content.bounds)
         updateProgressLine()
         content.cornerRadius = inset > 0 ? style.radius : 0
@@ -1686,16 +1758,24 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         contentFrame.frame = NSRect(x: contentX, y: navH + littleH + inset, width: max(0, bounds.width - contentX - inset),
                                     height: max(0, bounds.height - navH - littleH - 2 * inset))
 
-        for kind in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
-            guard let b = window?.standardWindowButton(kind), let sv = b.superview else { continue }
-            // Shown with whatever hosts them: the nav bar, or the sidebar header in palette mode.
-            b.isHidden = immersive || (!fullScreen && (paletteMode ? !showSidebar && littleH == 0 : navH == 0))
-            if !fullScreen {
-                let yy = sv.bounds.height - style.navBar / 2 - b.frame.height / 2
-                b.setFrameOrigin(NSPoint(x: b.frame.origin.x, y: max(0, yy)))
-            }
-        }
+        // Shown with whatever hosts them: the nav bar, or the sidebar header in palette mode.
+        for b in windowButtons { b.isHidden = immersive || (!fullScreen && (paletteMode ? !showSidebar && littleH == 0 : navH == 0)) }
+        placeWindowButtons()
         configureOutline(fullScreen: fullScreen)
+    }
+
+    private var windowButtons: [NSButton] {
+        [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton].compactMap { window?.standardWindowButton($0) }
+    }
+
+    /// In the middle of the bar they are on.
+    private func placeWindowButtons() {
+        guard window?.styleMask.contains(.fullScreen) == false else { return }
+        for b in windowButtons {
+            guard let sv = b.superview else { continue }
+            let y = max(0, sv.bounds.height - style.navBar / 2 - b.frame.height / 2)
+            if b.frame.origin.y != y { b.setFrameOrigin(NSPoint(x: b.frame.origin.x, y: y)) }
+        }
     }
 
     /// The palette-mode load indicator: 2 px along the top of the page.
@@ -1860,9 +1940,12 @@ final class AnglWindow: NSWindow {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { true }
 
-    /// WebKit takes ⌃⇥ to move between a page's controls and never hands it back, so the menu goes first.
+    /// The menu goes before the page. WebKit takes ⌃⇥ to move between a page's controls and never hands it back;
+    /// tabs and windows open and close at once however busy the page is, as in Chrome. Settings records shortcuts itself.
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        if event.keyCode == 48, event.modifierFlags.contains(.control), NSApp.mainMenu?.performKeyEquivalent(with: event) == true { return true }
+        let ours = event.keyCode == 48 && event.modifierFlags.contains(.control)
+            || ((firstResponder as? AnglWebView).map { $0.url?.scheme != InternalPages.scheme } == true && Commands.isReserved(event))
+        if ours, NSApp.mainMenu?.performKeyEquivalent(with: event) == true { return true }
         return super.performKeyEquivalent(with: event)
     }
 

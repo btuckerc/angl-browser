@@ -138,6 +138,12 @@ enum Commands {
         return labels.joined(separator: " / ")
     }
 
+    /// Not for pages to take, or to hold up.
+    static func isReserved(_ event: NSEvent) -> Bool {
+        event.modifierFlags.contains(.command)
+            && ["tab.new", "tab.close", "tab.reopen", "window.new", "window.close"].contains { chord($0)?.matches(event) == true }
+    }
+
     /// A tooltip with the shortcut the command has now.
     static func tip(_ text: String, _ id: String) -> String {
         chord(id).map { "\(text) (\($0.label))" } ?? text
@@ -175,7 +181,6 @@ enum Commands {
             Command("window.close", "Close Window", .file, "cmd+shift+w") { $0?.window?.performClose(nil) },
             Command("snapshot.take", "Take Snapshot", .file, "cmd+shift+s") { w in
                 if Browser.shared.takeSnapshot(auto: false) != nil {
-                    Browser.shared.post(.anglSnapshots)
                     w?.toast("snapshot saved", color: { $0.ok })
                 }
             },

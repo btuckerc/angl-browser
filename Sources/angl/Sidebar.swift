@@ -255,6 +255,11 @@ final class SidebarView: MaterialView, NSOutlineViewDataSource, NSOutlineViewDel
         updateFooter()
     }
 
+    /// After something that may have reloaded it already.
+    func reloadIfStale() {
+        if syncedTree !== tree || syncedRevision != TabTree.revision { reload() }
+    }
+
     /// After a tab switch with no structural change since the last reload: restyle the two rows and
     /// move the selection instead of rebuilding every row. Anything else takes the full reload.
     func activeChanged(from previous: TabNode?) {
@@ -414,7 +419,8 @@ final class SidebarView: MaterialView, NSOutlineViewDataSource, NSOutlineViewDel
     func outlineView(_ outlineView: NSOutlineView, heightOfRowByItem item: Any) -> CGFloat { style.row }
 
     func outlineView(_ outlineView: NSOutlineView, rowViewForItem item: Any) -> NSTableRowView? {
-        let rv = TabRowView()
+        let rv = (outlineView.makeView(withIdentifier: TabRowView.id, owner: nil) as? TabRowView) ?? TabRowView()
+        rv.identifier = TabRowView.id
         if let n = item as? TabNode { configure(rv, n) }
         return rv
     }
@@ -747,6 +753,7 @@ final class TabOutlineView: NSOutlineView {
 }
 
 final class TabRowView: NSTableRowView {
+    static let id = NSUserInterfaceItemIdentifier("row")
     var style: Style?
     var isActiveTab = false
     /// The other visible pane of a split: shown, not focused.
@@ -757,6 +764,11 @@ final class TabRowView: NSTableRowView {
             (view(atColumn: 0) as? TabCell)?.hovering = hovering
             needsDisplay = true
         }
+    }
+
+    override func prepareForReuse() {
+        super.prepareForReuse()
+        hovering = false
     }
 
     /// Show the tree's keyboard selection independently of the active tab's fill.

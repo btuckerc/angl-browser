@@ -290,8 +290,9 @@ final class AgentShare {
 
     private func picture(_ share: Share) async throws -> Data {
         let page = share.page
-        guard page.window != nil, page.bounds.width > 1 else { throw Refusal(text: "The tab is behind others. Ask the user to bring it to the front, or use page.") }
-        let size = page.bounds.size, factor = min(1, 1400 / size.width), configuration = WKSnapshotConfiguration()
+        guard page.window != nil, page.isShown, page.pageRect.width > 1 else { throw Refusal(text: "The tab is behind others. Ask the user to bring it to the front, or use page.") }
+        let size = page.pageRect.size, factor = min(1, 1400 / size.width), configuration = WKSnapshotConfiguration()
+        configuration.rect = page.snapshotRect
         configuration.snapshotWidth = NSNumber(value: size.width * factor / (page.window?.backingScaleFactor ?? 1))
         for _ in 0..<3 {
             // What may not be seen must be where it was before and after the picture was taken.
@@ -301,7 +302,7 @@ final class AgentShare {
             guard let rects = before["rects"] as? [[Double]], rects == after["rects"] as? [[Double]], let width = before["width"] as? Double, width > 0 else { continue }
             guard (before["scale"] as? Double) == 1, page.magnification == 1 else { throw Refusal(text: "The user has zoomed into the page. Use page.") }
             let scale = size.width / width
-            guard page.bounds.size == size else { continue }
+            guard page.pageRect.size == size else { continue }
             guard let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(size.width * factor), pixelsHigh: Int(size.height * factor), bitsPerSample: 8,
                                                 samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) else { break }
             bitmap.size = size

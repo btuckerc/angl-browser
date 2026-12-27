@@ -32,12 +32,6 @@ public final class TabNode: Identifiable {
 
     public var isFolder: Bool { kind == .folder }
 
-    public var depth: Int {
-        var d = 0, p = parent
-        while let n = p, n.parent != nil { d += 1; p = n.parent }
-        return d
-    }
-
     /// Self and every descendant, depth-first.
     public var subtree: [TabNode] {
         var result: [TabNode] = []
