@@ -86,6 +86,7 @@ final class Tab: NSObject, WKNavigationDelegate, WKUIDelegate {
 
     /// Drop the web view, keeping enough state to come back where we were.
     func unload() {
+        AgentShare.shared.ended(self)
         Passwords.shared.pageHidden(in: self)
         PasskeyBridge.shared.documentGone(in: self)
         owner.endPageFullscreen(of: self, tellPage: false)
@@ -439,6 +440,10 @@ final class Tab: NSObject, WKNavigationDelegate, WKUIDelegate {
         guard let url = action.request.url else { return (.cancel, preferences) }
         let mainFrame = action.targetFrame?.isMainFrame ?? true
         let web = url.scheme == "http" || url.scheme == "https"
+        let steered = AgentShare.shared.isSteering(self)
+        if action.targetFrame == nil || action.shouldPerformDownload ? AgentShare.shared.holds(self) : mainFrame && AgentShare.shared.holds(self, from: url) {
+            return (.cancel, preferences)
+        }
 
         if action.shouldPerformDownload { return (.download, preferences) }
         if action.navigationType == .linkActivated {
@@ -462,14 +467,14 @@ final class Tab: NSObject, WKNavigationDelegate, WKUIDelegate {
         }
         let get = (action.request.httpMethod ?? "GET") == "GET"
         if web, get {
-            if let rule = Engine.rule(for: url, in: browser.settings.engines.rules), let engine = Engine.engine(id: rule.engine),
+            if !steered, let rule = Engine.rule(for: url, in: browser.settings.engines.rules), let engine = Engine.engine(id: rule.engine),
                Handoff.appURL(for: engine) != nil {
                 _ = await Handoff.open(url, in: engine)
                 owner.toast("opened in \(engine.name)", color: { $0.secondary })
                 if webView.backForwardList.currentItem == nil { owner.close(self, subtree: false) }
                 return (.cancel, preferences)
             }
-            if let ws = owner.workspaceClaiming(url, from: self) {
+            if !steered, let ws = owner.workspaceClaiming(url, from: self) {
                 owner.reopen(url, in: ws, from: self)
                 return (.cancel, preferences)
             }
@@ -508,9 +513,9 @@ final class Tab: NSObject, WKNavigationDelegate, WKUIDelegate {
     func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse) async -> WKNavigationResponsePolicy {
         if let http = response.response as? HTTPURLResponse,
            let cd = http.value(forHTTPHeaderField: "Content-Disposition"), cd.lowercased().hasPrefix("attachment") {
-            return .download
+            return AgentShare.shared.holds(self) ? .cancel : .download
         }
-        return response.canShowMIMEType ? .allow : .download
+        return response.canShowMIMEType ? .allow : AgentShare.shared.holds(self) ? .cancel : .download
     }
 
     func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
@@ -633,6 +638,7 @@ final class Tab: NSObject, WKNavigationDelegate, WKUIDelegate {
 
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
                  for action: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
+        if AgentShare.shared.holds(self) { return nil }
         let child = owner.openChild(of: self, url: nil, configuration: configuration, activate: true)
         return child.webView
     }

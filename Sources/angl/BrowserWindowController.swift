@@ -44,6 +44,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
     private var blank: BlankView!
     private(set) var findBar: FindBar!
     private let permissionBar = PermissionBar()
+    let agentBar = AgentBar()
     private let status = StatusOverlay()
     private let edge = EdgeTrigger()
     private let resizeHandle = ResizeHandle()
@@ -87,12 +88,13 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         palette = PalettePanel(owner: self)
         blank = BlankView(owner: self)
         findBar = FindBar(owner: self)
-        for v: NSView in [content, sidebar, navBar, findBar, permissionBar, edge, resizeHandle, contentFrame] { root.addSubview(v) }
+        for v: NSView in [content, sidebar, navBar, findBar, permissionBar, agentBar, edge, resizeHandle, contentFrame] { root.addSubview(v) }
         content.addSubview(blank)
         content.addSubview(status)
         content.addSubview(progressLine)
         findBar.isHidden = true
         permissionBar.isHidden = true
+        agentBar.owner = self
         edge.onEnter = { [weak self] in self?.schedulePeek(true) }
         edge.onExit = { [weak self] in self?.peekTimer?.invalidate() }
         sidebar.onExit = { [weak self] in self?.schedulePeek(false) }
@@ -842,6 +844,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
     func tabChanged(_ t: Tab) {
         sidebar.reload(node: t.node)
         if t === active { navBar.update(); updateWindowTitle() }
+        AgentShare.shared.changed(t)
     }
 
     func progressChanged(_ t: Tab) {
@@ -1185,7 +1188,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         let inset: CGFloat = placement == .content && !fullScreen && !focusMode && !immersive ? 6 : 0
         let contentX: CGFloat = (showSidebar && !overlay ? sideW : 0) + inset
         var y = navH + inset + topInset
-        for bar in [permissionBar, findBar!] as [NSView] where !bar.isHidden {
+        for bar in [agentBar, permissionBar, findBar!] as [NSView] where !bar.isHidden {
             bar.frame = NSRect(x: contentX, y: y, width: max(0, bounds.width - contentX - inset), height: 28)
             y += 28
         }
@@ -1227,6 +1230,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         palette.applyStyle()
         findBar.applyStyle()
         permissionBar.applyStyle(s)
+        agentBar.applyStyle(s)
         status.applyStyle(s)
         blank.applyStyle(s)
         if let p = sitePanel {

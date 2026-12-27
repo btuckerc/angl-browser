@@ -215,6 +215,7 @@ final class Browser {
     }
 
     func willTerminate() {
+        AgentShare.shared.stop(quietly: true)
         let state = saveSession()
         history?.flush()
         _ = takeSnapshot(auto: true, captured: state)

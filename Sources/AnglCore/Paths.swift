@@ -39,6 +39,9 @@ public struct Paths: Sendable {
     /// One small PNG per host, so restored (unloaded) tabs show their icon without a fetch.
     public var faviconsDir: URL { stateDir.appendingPathComponent("favicons", isDirectory: true) }
 
+    /// Where the app listens while a tab is shared with agents (AgentLink).
+    public var agentSocket: URL { stateDir.appendingPathComponent("agent/angl.sock") }
+
     /// All profiles that have state on disk.
     public static func existingProfiles(home: URL = FileManager.default.homeDirectoryForCurrentUser) -> [String] {
         let root = home.appendingPathComponent("Library/Application Support/angl", isDirectory: true)

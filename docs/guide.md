@@ -45,6 +45,8 @@
   their pictures as links so that opening one contacts nobody else.
 - **Copy Page as Markdown** (⌘K, Edit menu) copies the article with absolute links and footnotes. With text
   selected it copies the selection.
+- **Share Tab with Agents** (⌘K, Tabs menu) lets an AI agent use the tab in front, signed in as you are:
+  see [Agents](#agents).
 - **Print** (⌘P) opens the macOS print sheet for the active page, including Save as PDF.
 - **Bookmarks** (⌘D) come up in the palette (`b ` searches only them). Right-click a
   bookmark there or in Favorites to open it in a new tab, window or split, copy the link,
@@ -172,6 +174,33 @@
   (WebKit fetches an image before a page script can swap it). Same files as Clickbait Remover
   and DeArrow's fallback; no third-party service.
 
+## Agents
+
+An agent such as Claude Code or Codex can work in a tab that you share with it. Tell it about angl once:
+
+```sh
+claude mcp add --scope user angl -- /Applications/angl.app/Contents/MacOS/angl --mcp
+codex mcp add angl -- /Applications/angl.app/Contents/MacOS/angl --mcp
+```
+
+For an agent on another computer, put `ssh YOUR-MAC` before the path. With a profile, add `--profile NAME`.
+
+Then choose *Share Tab with Agents* on the page you mean, and ask. An agent can't ask for a tab by itself.
+
+- **What it gets:** this one tab, while it is on this one host (`www.` or not). Elsewhere the share pauses until the
+  tab is back; choosing the command there shares that site instead. Your other tabs, history, cookies and
+  Bitwarden vault stay out of reach.
+- **What it can do:** read the page as text, as an article or as a picture, see what you have selected, click, fill in fields, scroll,
+  and open other pages of the site. On that site it acts as you, so share only what you would let it do.
+- **What it can't:** see what is in a form's fields, only whether something is; fill in those for passwords, codes and cards, which
+  angl recognises by their type and name; see into embedded frames, choose files, or run scripts. Until the page rests after a step of the agent, angl also stops the tab from opening another site, tab, app or
+  download, so signing in through another site is a step for you.
+  What a page shows as ordinary text, as in an editor or a summary of your order, is visible to it.
+- **Seeing and stopping it:** a bar above the page names the site and the last thing it did. *Stop*, the same command, closing or
+  unloading the tab, quitting, or 30 minutes without use end the share. Every program that runs as you on the Mac
+  could use the tab until then.
+- A website can write text meant to mislead an agent. angl tells agents to treat pages as data, but can't make them.
+
 ## Appearance and accessibility
 
 - **Focus mode** ⇧⌘\ hides the chrome; ⇧⌘L (or the sidebar button next to the traffic
@@ -278,6 +307,10 @@ maintainer's Developer ID) and with `--install` replaces `/Applications/angl.app
 extractor; `angl-article` turns Markdown into HTML with Blood's `md` package. They can use only
 standard input and output, which the compiler checks, and angl runs each page through a new process in a sandbox
 without files or network. `reader.js` then builds the article from a short list of tags.
+
+`angl --mcp` is an [MCP](https://modelcontextprotocol.io) server on its standard streams. It passes each call to the app over a
+socket in `~/Library/Application Support/angl/<profile>/agent`, a folder only you can enter, and the app listens there only
+while a tab is shared. `agent.js` does the work in the page and checks the site itself each time.
 
 Converting and compiling the lists into WebKit content rules (on first launch after they change,
 and on every list update) runs in a short-lived `angl --lists` child process, so its several

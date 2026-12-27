@@ -242,6 +242,7 @@ enum Commands {
             Command("tab.pin", "Pin / Unpin Tab", .tabs, "cmd+shift+p") { w in w?.active.map { w?.togglePin($0) } },
             Command("tab.mute", "Mute / Unmute Tab", .tabs, "cmd+shift+m") { w in w?.active?.toggleMute() },
             Command("tab.pip", "Picture in Picture", .tabs, "cmd+opt+p") { w in w?.active?.togglePictureInPicture() },
+            Command("tab.share", "Share Tab with Agents", .tabs) { w in w?.active.map { AgentShare.shared.toggle($0) } },
             Command("tab.duplicate", "Duplicate Tab", .tabs) { w in w?.active.map { w?.duplicate($0) } },
             Command("split.toggle", "Split View / Exit Split", .tabs, "cmd+opt+\\") { $0?.toggleSplitChooser() },
             Command("split.left", "Focus Left Pane", .tabs, "cmd+opt+left") { $0?.focusSplitPane(left: true) },
@@ -488,6 +489,10 @@ final class CommandRouter: NSObject, NSMenuItemValidation {
         case "tab.reopen": return w?.canReopen ?? false
         case "page.print", "page.headings": return w?.active?.webView != nil
         case "page.reader", "page.copyMarkdown": return w?.readablePage != nil
+        case "tab.share":
+            let shared = w?.active.map(AgentShare.shared.isSharing) ?? false
+            item.state = shared ? .on : .off
+            return shared || AgentShare.canShare(w?.active)
         case "split.toggle": return Browser.shared?.settings.tabs.splitView ?? false
         case "split.left", "split.right": return w?.isSplit ?? false
         default: return true

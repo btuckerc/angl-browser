@@ -241,7 +241,7 @@ struct ReaderPageTests {
     }
 }
 
-private final class Requests: NSObject, WKURLSchemeHandler {
+final class Requests: NSObject, WKURLSchemeHandler {
     var seen: [String] = []
     func webView(_ webView: WKWebView, start task: any WKURLSchemeTask) {
         seen.append(task.request.url!.absoluteString)
@@ -251,7 +251,7 @@ private final class Requests: NSObject, WKURLSchemeHandler {
 }
 
 @MainActor
-private final class Page: NSObject, WKNavigationDelegate {
+final class Page: NSObject, WKNavigationDelegate {
     let view: WKWebView
     private var loaded: CheckedContinuation<Void, Never>?
     private let world = WKContentWorld.world(name: "angl")

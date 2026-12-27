@@ -79,15 +79,24 @@ private struct PageSource {
     var isSelection, isFile: Bool
 }
 
+extension AnglWebView {
+    /// The article as Copy Page as Markdown has it, whatever is selected, and the document it is of.
+    func articleMarkdown() async throws -> (token: String, markdown: String)? {
+        guard let source = await source(selection: false, forReader: false) else { return nil }
+        if let markdown = source.markdown { return (source.token, markdown) }
+        return (source.token, try await PageText.bundled.markdown(html: source.html, url: source.url, mode: .page))
+    }
+}
+
 private extension AnglWebView {
     func closeReader() async -> Bool {
         let script = "const reader = globalThis.__anglReader; reader?.close(); return !!reader"
         return (try? await callAsyncJavaScript(script, contentWorld: InjectedScripts.world) as? Bool) ?? false
     }
 
-    func source(selection: Bool) async -> PageSource? {
+    func source(selection: Bool, forReader: Bool? = nil) async -> PageSource? {
         let page = url
-        guard let found = try? await callAsyncJavaScript(Browser.shared.web.scripts.source("page-html.js"), arguments: ["selection": selection, "forReader": !selection],
+        guard let found = try? await callAsyncJavaScript(Browser.shared.web.scripts.source("page-html.js"), arguments: ["selection": selection, "forReader": forReader ?? !selection],
                                                          contentWorld: InjectedScripts.world) as? [String: Any] else { return nil }
         func text(_ key: String) -> String { found[key] as? String ?? "" }
         return PageSource(page: page, token: text("token"), url: text("url"), title: text("title"), lang: text("lang"), dir: text("dir"), html: text("html"),

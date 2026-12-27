@@ -1,5 +1,8 @@
 import AppKit
 
+// The MCP server for agents (AgentShare); never returns.
+if CommandLine.arguments.dropFirst().first == "--mcp" { AgentCommand.main() }
+
 // Block-list worker child (ListWorker); never returns.
 if CommandLine.arguments.dropFirst().first == "--lists" { ListWorker.main() }
 
