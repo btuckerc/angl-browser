@@ -20,101 +20,42 @@ public enum FilterListConverter {
     }
 
     static func convert(_ texts: [String], maxRulesPerList cap: Int) -> Output {
-        let cap = max(1, cap)
-        let ruleLists = texts.map { $0.split(whereSeparator: \.isNewline).map(String.init) }
-        let lines = ruleLists.flatMap { $0 }
+        let lines = texts.flatMap { $0.split(whereSeparator: \.isNewline).map(String.init) }
         let converter = ContentBlockerConverter()
-        let advanced = converter.convertArray(
-            rules: lines, safariVersion: .safari26, advancedBlocking: true,
-            maxJsonSizeBytes: nil, progress: nil
-        )
-        let exceptions = lines.filter(isException)
-        var convertedRules: [[String: Any]] = []
-        var exceptionRules: [String: [String: Any]] = [:]
-        var undistributed = 0
-
-        func append(_ batch: [String]) {
-            let result = converter.convertArray(
-                rules: batch + exceptions, safariVersion: .safari26,
-                advancedBlocking: false, maxJsonSizeBytes: nil, progress: nil
-            )
-            if result.discardedSafariRules > 0, batch.count > 1 {
-                let midpoint = batch.count / 2
-                append(Array(batch[..<midpoint]))
-                append(Array(batch[midpoint...]))
-                return
-            }
-            guard let data = result.safariRulesJSON.data(using: .utf8),
-                  let rules = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
-                undistributed += result.safariRulesCount
-                return
-            }
-            for rule in rules {
-                if (rule["action"] as? [String: String])?["type"] == "ignore-previous-rules" {
-                    let trigger = rule["trigger"] as? [String: Any]
-                    if (trigger?["if-domain"] as? [String]) == ["domain.com"],
-                       (trigger?["url-filter"] as? String) == ".*" {
-                        continue
-                    }
-                    guard let encoded = try? JSONSerialization.data(withJSONObject: rule, options: [.sortedKeys]),
-                          let key = String(data: encoded, encoding: .utf8) else { continue }
-                    exceptionRules[key] = rule
-                } else {
-                    convertedRules.append(rule)
-                }
-            }
-            undistributed += result.discardedSafariRules
+        func convert(_ rules: [String], advanced: Bool) -> ConversionResult {
+            converter.convertArray(rules: rules, safariVersion: .safari26, advancedBlocking: advanced, maxJsonSizeBytes: nil, progress: nil)
         }
-
-        for rules in ruleLists {
-            let ordinary = rules.filter { !isException($0) }
-            for start in stride(from: 0, to: ordinary.count, by: 10_000) {
-                append(Array(ordinary[start..<min(start + 10_000, ordinary.count)]))
+        func fits(_ result: ConversionResult) -> Bool { result.discardedSafariRules == 0 && result.safariRulesCount <= cap }
+        let all = convert(lines, advanced: true)
+        var results = [all]
+        if !fits(all) {
+            // An exception cancels only what stands before it in the same list, and the converter puts each where
+            // it cancels what it should: one from element hiding stands before the network rules. So
+            // a list is never taken apart; each part of the rules becomes one of its own, with all exceptions.
+            let exceptions = lines.filter(isException)
+            results = []
+            func split(_ rules: ArraySlice<String>) {
+                let result = convert(rules + exceptions, advanced: false)
+                if fits(result) || rules.count < 2 { results.append(result); return }
+                let middle = rules.startIndex + rules.count / 2
+                split(rules[..<middle])
+                split(rules[middle...])
             }
-        }
-        if convertedRules.isEmpty && exceptionRules.isEmpty { append([]) }
-
-        let sharedExceptions = exceptionRules.keys.sorted().compactMap { exceptionRules[$0] }
-        let ordinaryLimit = cap - sharedExceptions.count
-        guard ordinaryLimit > 0 else {
-            let emptyResult = #"[{"action":{"type":"ignore-previous-rules"},"trigger":{"if-domain":["domain.com"],"url-filter":".*"}}]"#
-            return Output(chunks: [emptyResult], ruleCount: 1, skipped: advanced.errorsCount + undistributed + sharedExceptions.count,
-                          advancedRulesText: advanced.advancedRulesText ?? "", advancedRuleCount: advanced.advancedRulesCount)
-        }
-        var chunks: [String] = []
-        let ruleBatches: [ArraySlice<[String: Any]>]
-        if convertedRules.isEmpty {
-            ruleBatches = []
-        } else {
-            ruleBatches = stride(from: 0, to: convertedRules.count, by: ordinaryLimit).map { start in
-                convertedRules[start..<min(start + ordinaryLimit, convertedRules.count)]
-            }
-        }
-        for batch in ruleBatches {
-            guard let data = try? JSONSerialization.data(
-                withJSONObject: Array(batch) + sharedExceptions,
-                options: [.sortedKeys]
-            ), let text = String(data: data, encoding: .utf8) else { continue }
-            chunks.append(text)
-        }
-        if chunks.isEmpty {
-            let data = try? JSONSerialization.data(withJSONObject: sharedExceptions, options: [.sortedKeys])
-            let exceptionsJSON = data.flatMap { String(data: $0, encoding: .utf8) }
-            chunks = [exceptionsJSON.flatMap { $0 == "[]" ? nil : $0 } ?? #"[{"action":{"type":"ignore-previous-rules"},"trigger":{"if-domain":["domain.com"],"url-filter":".*"}}]"#]
+            let ordinary = lines.filter { !isException($0) }
+            split(ordinary[...])
         }
         return Output(
-            chunks: chunks,
-            ruleCount: max(1, convertedRules.count + sharedExceptions.count * chunks.count),
-            skipped: advanced.errorsCount + undistributed,
-            advancedRulesText: advanced.advancedRulesText ?? "",
-            advancedRuleCount: advanced.advancedRulesCount
+            chunks: results.map(\.safariRulesJSON),
+            ruleCount: results.reduce(0) { $0 + max(1, $1.safariRulesCount) },
+            skipped: all.errorsCount + results.reduce(0) { $0 + $1.discardedSafariRules },
+            advancedRulesText: all.advancedRulesText ?? "",
+            advancedRuleCount: all.advancedRulesCount
         )
     }
 
+    /// Whether a rule only takes away from others, and so has to stand in every list.
     private static func isException(_ line: String) -> Bool {
-        let line = line.trimmingCharacters(in: .whitespaces)
-        return line.hasPrefix("@@") || line.contains("#@#")
-            || line.contains("#@?#") || line.contains("#@%#")
+        line.drop(while: \.isWhitespace).hasPrefix("@@") || line.contains("#@") || line.contains("badfilter")
     }
 
     /// Returns the indexed, URL-specific set of advanced cosmetic/scriptlet rules.
@@ -134,33 +75,8 @@ public enum FilterListConverter {
     }
 
     public static func scriptletInvocation(_ content: String) -> ScriptletInvocation? {
-        guard content.hasPrefix("//scriptlet("), content.last == ")" else { return nil }
-        let body = content.dropFirst("//scriptlet(".count).dropLast()
-        var values: [String] = []
-        var value = ""
-        var quote: Character?
-        var escaped = false
-        for character in body {
-            if escaped {
-                value.append(character)
-                escaped = false
-            } else if character == "\\" {
-                escaped = true
-            } else if let activeQuote = quote {
-                if character == activeQuote { quote = nil } else { value.append(character) }
-            } else if character == "'" || character == "\"" {
-                quote = character
-            } else if character == "," {
-                values.append(value.trimmingCharacters(in: .whitespaces))
-                value = ""
-            } else if !character.isWhitespace {
-                value.append(character)
-            }
-        }
-        if escaped || quote != nil { return nil }
-        values.append(value.trimmingCharacters(in: .whitespaces))
-        guard let name = values.first, !name.isEmpty else { return nil }
-        return ScriptletInvocation(name: name, arguments: Array(values.dropFirst()))
+        guard content.last == ")", let (name, arguments) = try? ScriptletParser.parse(cosmeticRuleContent: content) else { return nil }
+        return ScriptletInvocation(name: name, arguments: arguments)
     }
 
     /// Content-hashed WebKit rule-list identifier (`<prefix>-<sha12>`), matching chunk IDs so

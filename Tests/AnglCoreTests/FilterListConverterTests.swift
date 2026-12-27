@@ -33,6 +33,42 @@ final class FilterListConverterTests: XCTestCase {
         }
     }
 
+    /// What WebKit would do: the type of each rule in order, by its trigger's domains or filter.
+    private func order(_ chunk: String) throws -> [String] {
+        let rules = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(chunk.utf8)) as? [[String: Any]])
+        return try rules.map { try XCTUnwrap(($0["action"] as? [String: Any])?["type"] as? String) }
+    }
+
+    func testAnExceptionFromHidingLeavesNetworkBlockingOn() throws {
+        let rules = ["example.org##.ad", "||ads.example^", "||tracker.example^$important", "@@||example.org^$elemhide", "@@||ads.example/fine|"]
+        let whole = FilterListConverter.convert([rules.joined(separator: "\n")])
+        print("CHUNK", whole.chunks[0])
+        XCTAssertEqual(try order(try XCTUnwrap(whole.chunks.first)),
+                       ["css-display-none", "ignore-previous-rules", "block", "ignore-previous-rules", "block"])
+        // Split over several lists, too.
+        let parts = FilterListConverter.convert([rules.joined(separator: "\n")], maxRulesPerList: 3)
+        XCTAssertEqual(try parts.chunks.map(order), [
+            ["css-display-none", "ignore-previous-rules", "ignore-previous-rules"],
+            ["ignore-previous-rules", "block", "ignore-previous-rules"],
+            ["ignore-previous-rules", "ignore-previous-rules", "block"],
+        ])
+    }
+
+    func testBadfilterReachesRulesOfOtherLists() throws {
+        let output = FilterListConverter.convert(["||a.example^\n||b.example^\n||c.example^", "||a.example^$badfilter"], maxRulesPerList: 1)
+        XCTAssertFalse(output.chunks.joined().contains("a\\\\.example"))
+        XCTAssertTrue(output.chunks.joined().contains("b\\\\.example"))
+    }
+
+    func testScriptletArgumentsKeepTheirBackslashes() throws {
+        let call = try XCTUnwrap(FilterListConverter.scriptletInvocation(#"//scriptlet("prevent-setTimeout", "/\$\('.*show/", 'it\'s, "a"', '')"#))
+        XCTAssertEqual(call.name, "prevent-setTimeout")
+        XCTAssertEqual(call.arguments, [#"/\$\('.*show/"#, #"it's, "a""#, ""])
+        for bad in ["//scriptlet()", "//scriptlet('a", "//scriptlet('a'", "alert(1)", "//scriptlet('a\\')"] {
+            XCTAssertNil(FilterListConverter.scriptletInvocation(bad), bad)
+        }
+    }
+
     func testScriptletBecomesDomainIndexedAdvancedEntry() throws {
         let output = FilterListConverter.convert(["youtube.com#%#//scriptlet('json-prune', 'adPlacements')"])
         XCTAssertEqual(output.advancedRuleCount, 1)
