@@ -115,12 +115,20 @@ final class Browser {
     var frontWindow: BrowserWindowController? {
         (NSApp.keyWindow?.windowController as? BrowserWindowController)
             ?? (NSApp.mainWindow?.windowController as? BrowserWindowController)
+            // Neither is set while another app is in front: the one last used is topmost.
+            ?? NSApp.orderedWindows.lazy.compactMap { $0.windowController as? BrowserWindowController }.first
             ?? windows.last
     }
 
     @discardableResult
     func newWindow(saved: SavedWindow? = nil, open url: URL? = nil) -> BrowserWindowController {
+        let front = frontWindow?.window
         let w = BrowserWindowController(browser: self, saved: saved)
+        // A new window opens at the size of the one it came from, a step down and right.
+        if saved == nil, let front, !front.styleMask.contains(.fullScreen), !front.isMiniaturized, let window = w.window {
+            window.setFrame(front.frame, display: false)
+            window.cascadeTopLeft(from: window.cascadeTopLeft(from: .zero))
+        }
         register(w)
         w.showWindow(nil)
         if let url { w.openTab(url, activate: true) }
@@ -140,6 +148,41 @@ final class Browser {
         let w = frontWindow ?? newWindow()
         for u in urls { w.openTab(u, activate: true) }
         w.window?.makeKeyAndOrderFront(nil)
+    }
+
+    // MARK: Closed windows
+
+    /// Windows closed with pages in them, newest last; ⌘⇧T takes them back in order with closed tabs.
+    private struct ClosedWindow: Codable { var date: Date; var window: SavedWindow }
+    private lazy var closedWindows: [ClosedWindow] = (try? JSONFile.read([ClosedWindow].self, from: paths.closedWindowsFile)) ?? []
+
+    func windowClosed(_ saved: SavedWindow) {
+        guard saved.trees.contains(where: \.hasPages) else { return }
+        closedWindows = closedWindows.suffix(9) + [ClosedWindow(date: Date(), window: saved)]
+        try? JSONFile.write(closedWindows, to: paths.closedWindowsFile)
+    }
+
+    func forgetClosedWindows() {
+        closedWindows = []
+        try? JSONFile.write(closedWindows, to: paths.closedWindowsFile)
+    }
+
+    var canReopen: Bool { !closedWindows.isEmpty || history?.recovery(reason: .closed, limit: 1).isEmpty == false }
+
+    /// Whatever was closed last: a tab (into `window`, or a new one when none is open) or a window.
+    func reopenClosed(in window: BrowserWindowController?) {
+        let tab = history?.latestClosedRecovery()
+        if let last = closedWindows.last, last.date > tab?.createdAt ?? .distantPast {
+            closedWindows.removeLast()
+            try? JSONFile.write(closedWindows, to: paths.closedWindowsFile)
+            newWindow(saved: last.window)
+        } else if let tab {
+            let w = window ?? newWindow(saved: SavedWindow(frame: nil, activeWorkspace: tab.workspaceID, trees: [],
+                                                           sidebarHidden: nil, sidebarWidth: nil))
+            if w.restore(tab) { _ = history?.deleteRecovery(id: tab.id) }
+            // The new window opened with nothing to show, so its address palette came up.
+            if window == nil, w.palette.isVisible { w.palette.closePalette() }
+        }
     }
 
     // MARK: Session

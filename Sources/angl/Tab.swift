@@ -33,6 +33,14 @@ final class Tab: NSObject, WKNavigationDelegate, WKUIDelegate {
     private(set) var progress: Double = 0
     /// href of the link the page's context menu opened on (from status.js).
     fileprivate(set) var contextLink: URL?
+    /// The page's selected text when its context menu opened.
+    fileprivate(set) var contextSelection = ""
+    /// The tab this one was opened in front of. Closing it goes back there, until another tab is shown.
+    var opener: UUID?
+    /// The load showing angl's own error page, and whether that page is the one on screen: it stands at
+    /// the failed address but is neither a visit nor that page's title.
+    private var errorNavigation: WKNavigation?
+    private var showsError = false
 
     init(node: TabNode, owner: BrowserWindowController) {
         self.node = node
@@ -146,7 +154,7 @@ final class Tab: NSObject, WKNavigationDelegate, WKUIDelegate {
                 MainActor.assumeIsolated {
                     guard let self, let t = wv.title, !t.isEmpty else { return }
                     self.node.title = t
-                    if let u = wv.url { self.browser.history?.updateTitle(url: u, title: t) }
+                    if let u = wv.url, !self.showsError { self.browser.history?.updateTitle(url: u, title: t) }
                     self.owner.tabChanged(self)
                 }
             },
@@ -413,7 +421,9 @@ final class Tab: NSObject, WKNavigationDelegate, WKUIDelegate {
         case "anglStatus":
             let href = (body["href"] as? String).flatMap(URL.init(string:))
             switch body["type"] as? String {
-            case "context": contextLink = href
+            case "context":
+                contextLink = href
+                contextSelection = body["selection"] as? String ?? ""
             case "media":
                 guard let frame = body["frame"] as? String else { break }
                 let playing = body["playing"] as? Bool == true
@@ -459,12 +469,13 @@ final class Tab: NSObject, WKNavigationDelegate, WKUIDelegate {
 
         if !web, url.scheme != InternalPages.scheme, url.scheme != "about", url.scheme != "file",
            url.scheme != "data", url.scheme != "blob" {
-            // mailto:, zoommtg:, … go to their apps.
-            if action.navigationType == .linkActivated || action.navigationType == .other {
-                NSWorkspace.shared.open(url)
-            }
+            if action.navigationType == .linkActivated || action.navigationType == .other { await openApp(url) }
+            closeIfEmpty(webView)
             return (.cancel, preferences)
         }
+        // A link or form that opens a new tab: that tab decides for itself (its Space, clean URL and
+        // site settings). Anything done here would happen to the page the link is on.
+        if action.targetFrame == nil { return (.allow, preferences) }
         let get = (action.request.httpMethod ?? "GET") == "GET"
         if web, get {
             if !steered, let rule = Engine.rule(for: url, in: browser.settings.engines.rules), let engine = Engine.engine(id: rule.engine),
@@ -520,16 +531,43 @@ final class Tab: NSObject, WKNavigationDelegate, WKUIDelegate {
 
     func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
         browser.downloads.adopt(download)
-        closeIfDownloadOnly(webView)
+        closeIfEmpty(webView)
     }
 
     func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) {
         browser.downloads.adopt(download)
-        closeIfDownloadOnly(webView)
+        closeIfEmpty(webView)
     }
 
-    /// A tab whose very first navigation became a download has nothing to show: close it.
-    private func closeIfDownloadOnly(_ wv: WKWebView) {
+    /// mailto:, zoommtg:, … go to their apps. A site asks once per kind of link; mail, phone and
+    /// message links only start a draft, so they open as they always have.
+    private func openApp(_ url: URL) async {
+        guard let scheme = url.scheme?.lowercased() else { return }
+        guard let app = NSWorkspace.shared.urlForApplication(toOpen: url) else {
+            owner.toast("no app opens \(scheme): links", color: { $0.muted })
+            return
+        }
+        // Not a web page (a new tab opened by one, an angl:// page): there is no site to ask about.
+        let site = webView?.url.flatMap { ["http", "https"].contains($0.scheme) ? $0 : nil }
+            ?? opener.flatMap { owner.tree.node($0)?.url }
+        if !["mailto", "tel", "sms", "facetime", "facetime-audio"].contains(scheme), let site, let host = SiteStore.key(for: site) {
+            switch browser.sites.sites[host]?.apps?[scheme] {
+            case true?: break
+            case false?: return
+            case nil:
+                // A page in the background can't start an app or take over the window to ask.
+                guard owner.active === self else { return }
+                let name = FileManager.default.displayName(atPath: app.path)
+                let answer = await owner.askPermission(for: self, text: "\(host) wants to open \(name)")
+                if answer.remember { browser.updateSite(site) { $0.apps = ($0.apps ?? [:]).merging([scheme: answer.allow]) { $1 } } }
+                guard answer.allow else { return }
+            }
+        }
+        NSWorkspace.shared.open(url)
+    }
+
+    /// A tab whose very first navigation became a download or went to an app has nothing to show: close it.
+    private func closeIfEmpty(_ wv: WKWebView) {
         guard wv.backForwardList.currentItem == nil else { return }
         DispatchQueue.main.async { [weak self] in
             guard let self, self.webView === wv else { return }
@@ -543,6 +581,8 @@ final class Tab: NSObject, WKNavigationDelegate, WKUIDelegate {
         webView.setValue(true, forKey: "drawsBackground")
         // The old document's frames are gone; the new one's report again once their media plays.
         mediaFrames = [:]
+        showsError = navigation != nil && navigation === errorNavigation
+        errorNavigation = nil
         owner.endPageFullscreen(of: self, tellPage: false)
         if let p = policy { webView.pageZoom = p.zoom }
         iconRequest?.cancel()
@@ -554,38 +594,47 @@ final class Tab: NSObject, WKNavigationDelegate, WKUIDelegate {
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        guard let u = webView.url else { return }
+        guard let u = webView.url, !showsError else { return }
         browser.history?.record(url: u, title: webView.title, typed: false)
         browser.markSessionDirty()
         loadFavicon()
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: any Error) {
-        showError(error, in: webView)
+        if Tab.isFailure(error) { showError(error, in: webView) }
     }
 
+    /// The page is already on screen, if only in part: keep what there is to read.
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: any Error) {
-        showError(error, in: webView)
+        if Tab.isFailure(error), owner.active === self { owner.toast("page didn't finish loading (⌘R reloads)", color: { $0.warn }) }
     }
 
+    private static func isFailure(_ error: any Error) -> Bool {
+        let e = error as NSError
+        if e.domain == NSURLErrorDomain && e.code == NSURLErrorCancelled { return false }
+        return !(e.domain == "WebKitErrorDomain" && (e.code == 102 || e.code == 204)) // policy change / plug-in
+    }
+
+    /// Stands in for the page at its own address, so Back, Forward and Reload treat it like the page.
     private func showError(_ error: any Error, in webView: WKWebView) {
         let e = error as NSError
-        if e.domain == NSURLErrorDomain && e.code == NSURLErrorCancelled { return }
-        if e.domain == "WebKitErrorDomain" && (e.code == 102 || e.code == 204) { return } // policy change / plug-in
         let failing = (e.userInfo[NSURLErrorFailingURLErrorKey] as? URL) ?? webView.url ?? node.url
         let s = browser.style.theme.color
         let html = """
-        <!doctype html><meta charset="utf-8"><title>can't open page</title>
+        <!doctype html><meta charset="utf-8"><title>can't open \(escape(failing?.host() ?? "page"))</title>
         <style>body{background:\(s.bg.base);color:\(s.fg.primary);font:13px ui-monospace,monospace;padding:12vh 10vw}
-        h1{font-size:15px;font-weight:normal;color:\(s.danger)}p{color:\(s.fg.secondary)}</style>
+        h1{font-size:15px;font-weight:normal;color:\(s.danger)}p{color:\(s.fg.secondary);overflow-wrap:anywhere}
+        a{color:\(s.accent)}</style>
         <h1>\(escape(e.localizedDescription))</h1><p>\(escape(failing?.absoluteString ?? ""))</p>
+        \(failing.map { "<p><a href=\"\(escape($0.absoluteString))\">Try again</a></p>" } ?? "")
         """
-        webView.loadHTMLString(html, baseURL: failing)
+        errorNavigation = failing.map { webView.loadSimulatedRequest(URLRequest(url: $0), responseHTML: html) }
+            ?? webView.loadHTMLString(html, baseURL: nil)
     }
 
     private func escape(_ s: String) -> String {
         s.replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "<", with: "&lt;")
-            .replacingOccurrences(of: ">", with: "&gt;")
+            .replacingOccurrences(of: ">", with: "&gt;").replacingOccurrences(of: "\"", with: "&quot;")
     }
 
     func webView(_ webView: WKWebView, respondTo challenge: URLAuthenticationChallenge) async
@@ -643,6 +692,15 @@ final class Tab: NSObject, WKNavigationDelegate, WKUIDelegate {
         return child.webView
     }
 
+    /// False when the page has a `beforeunload` handler to run first; WebKit then asks (see
+    /// WebKitDelegateSPI) and calls `webViewDidClose` if the answer is to leave.
+    func mayCloseNow() -> Bool {
+        let tryClose = NSSelectorFromString("_tryClose")
+        guard let wv = webView, wv.responds(to: tryClose) else { return true }
+        typealias TryClose = @convention(c) (AnyObject, Selector) -> Bool
+        return unsafeBitCast(wv.method(for: tryClose), to: TryClose.self)(wv, tryClose)
+    }
+
     func webViewDidClose(_ webView: WKWebView) {
         owner.close(self, subtree: false)
     }
@@ -680,9 +738,14 @@ final class Tab: NSObject, WKNavigationDelegate, WKUIDelegate {
 
     private func panel(_ text: String, frame: WKFrameInfo, buttons: [String], accessory: NSView? = nil) async
         -> NSApplication.ModalResponse {
+        let host = frame.securityOrigin.host
+        return await panel(text, title: host.isEmpty ? "This page says" : host, buttons: buttons, accessory: accessory)
+    }
+
+    func panel(_ text: String, title: String, buttons: [String], accessory: NSView? = nil) async -> NSApplication.ModalResponse {
         if owner.active !== self { owner.activate(self) }
         let alert = NSAlert()
-        alert.messageText = frame.securityOrigin.host.isEmpty ? "This page says" : frame.securityOrigin.host
+        alert.messageText = title
         alert.informativeText = text
         for b in buttons { alert.addButton(withTitle: b) }
         alert.accessoryView = accessory
@@ -786,16 +849,39 @@ final class AnglWebView: WKWebView {
         super.willOpenMenu(menu, with: event)
         for item in menu.items {
             switch item.identifier?.rawValue {
-            case "WKMenuItemIdentifierOpenLinkInNewWindow": item.title = "Open Link in New Tab"
             case "WKMenuItemIdentifierOpenImageInNewWindow": item.title = "Open Image in New Tab"
             case "WKMenuItemIdentifierOpenMediaInNewWindow": item.title = "Open Video in New Tab"
             case "WKMenuItemIdentifierOpenFrameInNewWindow": item.isHidden = true
             default: break
             }
         }
-        guard let tab, let link = tab.contextLink, link.scheme == "http" || link.scheme == "https" else { return }
-        let index = (menu.items.firstIndex { $0.identifier?.rawValue == "WKMenuItemIdentifierOpenLinkInNewWindow" } ?? -1) + 1
-        var extra: [NSMenuItem] = []
+        guard let tab else { return }
+        // WebKit's own item goes to the system's search service rather than angl's engine.
+        let query = tab.contextSelection
+        if let i = menu.items.firstIndex(where: { $0.identifier?.rawValue == "WKMenuItemIdentifierSearchWeb" }), !query.isEmpty,
+           let url = Settings.searchURL(template: tab.browser.settings.search.engine, query: query) {
+            let engine = url.host().map { $0.hasPrefix("www.") ? String($0.dropFirst(4)) : $0 } ?? "the Web"
+            menu.removeItem(at: i)
+            menu.insertItem(ClosureMenuItem("Search \(engine)") { [weak tab] in
+                guard let tab else { return }
+                tab.owner.openChild(of: tab, url: url, configuration: nil, activate: true)
+            }, at: i)
+        }
+        let newWindow = menu.items.firstIndex { $0.identifier?.rawValue == "WKMenuItemIdentifierOpenLinkInNewWindow" }
+        guard let link = tab.contextLink, link.scheme == "http" || link.scheme == "https" else {
+            if let newWindow { menu.items[newWindow].title = "Open Link in New Tab" }
+            return
+        }
+        // WebKit's item asks for a window and shows it; links open behind the page being read.
+        if let newWindow { menu.removeItem(at: newWindow) }
+        let index = newWindow ?? 0
+        var extra: [NSMenuItem] = [
+            ClosureMenuItem("Open Link in New Tab") { [weak tab] in
+                guard let tab else { return }
+                tab.owner.openChild(of: tab, url: link, configuration: nil, activate: false)
+            },
+            ClosureMenuItem("Open Link in New Window") { [weak tab] in tab?.browser.newWindow(open: link) },
+        ]
         if tab.browser.settings.tabs.splitView, tab.owner.active === tab {
             extra.append(ClosureMenuItem("Open Link in Split View") { [weak tab] in
                 guard let tab, tab.owner.active === tab, tab.browser.settings.tabs.splitView else { return }

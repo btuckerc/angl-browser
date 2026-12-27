@@ -297,6 +297,12 @@ public struct SavedTree: Codable, Equatable, Sendable {
         return t
     }
 
+    /// Anything but empty new tabs.
+    public var hasPages: Bool {
+        func page(_ n: SavedNode) -> Bool { n.url != nil || (n.children ?? []).contains(where: page) }
+        return (pinned + nodes).contains(where: page)
+    }
+
     public var tabCount: Int {
         func count(_ n: SavedNode) -> Int { (n.kind == .tab ? 1 : 0) + (n.children ?? []).map(count).reduce(0, +) }
         return pinned.count + nodes.map(count).reduce(0, +)

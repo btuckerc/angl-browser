@@ -15,6 +15,8 @@ public struct SiteOverrides: Codable, Equatable, Sendable {
     public var camera: Bool?
     public var microphone: Bool?
     public var hardening: Hardening?
+    /// Link schemes that open other apps (zoommtg, slack…): true = open without asking, false = never.
+    public var apps: [String: Bool]?
 
     public init() {}
 

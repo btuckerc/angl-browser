@@ -38,7 +38,13 @@
   };
   watch(document);
   globalThis.__anglWatchLinks = watch;
-  document.addEventListener("contextmenu", (e) => post("context", linkAt(e.composedPath()[0])), true);
+  document.addEventListener("contextmenu", (e) => {
+    try {
+      window.webkit.messageHandlers.anglStatus.postMessage({
+        type: "context", href: linkAt(e.composedPath()[0]), selection: String(getSelection() ?? "").trim().slice(0, 500),
+      });
+    } catch (_) {}
+  }, true);
   // Playing media keeps a tab from being unloaded or archived. Each frame reports under its own id;
   // the app keeps one record per reporting frame and drops it when the frame goes away.
   const frame = Math.random().toString(36).slice(2);

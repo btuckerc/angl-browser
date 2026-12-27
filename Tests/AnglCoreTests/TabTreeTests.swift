@@ -139,4 +139,15 @@ final class TabTreeTests: XCTestCase {
         XCTAssertEqual(back.root.children.first?.collapsed, true)
         XCTAssertEqual(saved.tabCount, 3)
     }
+
+    func testOnlyAWindowWithPagesIsWorthReopening() {
+        let t = TabTree()
+        t.insert(TabNode.tab(nil))
+        XCTAssertFalse(SavedTree(workspaceID: UUID(), tree: t, activeTab: nil).hasPages)
+        let folder = TabNode(kind: .folder, title: "f")
+        t.insert(folder)
+        XCTAssertFalse(SavedTree(workspaceID: UUID(), tree: t, activeTab: nil).hasPages)
+        t.insert(TabNode.tab(URL(string: "https://a.test/")!), under: folder)
+        XCTAssertTrue(SavedTree(workspaceID: UUID(), tree: t, activeTab: nil).hasPages)
+    }
 }

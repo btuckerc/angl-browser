@@ -253,6 +253,10 @@ final class PermissionBar: FlatView {
 // MARK: - Find bar
 
 final class FindBar: FlatView, NSTextFieldDelegate {
+    var query: String {
+        get { field.stringValue }
+        set { field.stringValue = newValue }
+    }
     unowned let owner: BrowserWindowController
     private let fieldBox = FlatView()
     private let field = NSTextField()
@@ -305,7 +309,7 @@ final class FindBar: FlatView, NSTextFieldDelegate {
         field.font = s.mono
         field.textColor = s.primary
         result.font = s.monoSmall
-        result.textColor = s.danger
+        result.textColor = result.stringValue == Self.noMatches ? s.danger : s.secondary
         prev.image = s.symbol("chevron.up")
         next.image = s.symbol("chevron.down")
         close.image = s.symbol("xmark")
@@ -339,7 +343,16 @@ final class FindBar: FlatView, NSTextFieldDelegate {
         field.currentEditor()?.selectAll(nil)
     }
 
-    func controlTextDidChange(_ obj: Notification) { find(backwards: false) }
+    func controlTextDidChange(_ obj: Notification) {
+        guard let wv = owner.active?.webView else { return }
+        let text = query
+        guard !text.isEmpty else { result.stringValue = ""; clearHighlights(in: wv); return }
+        // WebKit searches on from the end of the last match, so each letter typed would skip one.
+        wv.evaluateJavaScript("{ const s = getSelection(); if (s?.rangeCount) s.collapseToStart(); }", in: nil,
+                              in: InjectedScripts.world) { [weak self] _ in
+            if let self, query == text, owner.active?.webView === wv { find(backwards: false) }
+        }
+    }
 
     func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
         switch selector {
@@ -358,13 +371,60 @@ final class FindBar: FlatView, NSTextFieldDelegate {
         guard let wv = owner.active?.webView else { return }
         let text = field.stringValue
         guard !text.isEmpty else { result.stringValue = ""; return }
+        if let find = Self.privateFind(wv) {
+            wv.perform(NSSelectorFromString("_setFindDelegate:"), with: self)
+            // _WKFindOptions: wrap around, show the indicator, highlight every match, report which one this is.
+            var options: UInt = 1 << 4 | 1 << 6 | 1 << 7 | 1 << 9
+            if !caseSensitive { options |= 1 << 0 }
+            if backwards { options |= 1 << 3 }
+            find(text, options, Self.countLimit)
+            return
+        }
         let cfg = WKFindConfiguration()
         cfg.backwards = backwards
         cfg.caseSensitive = caseSensitive
         cfg.wraps = true
         wv.find(text, configuration: cfg) { [weak self] r in
-            MainActor.assumeIsolated { self?.result.stringValue = r.matchFound ? "" : "no matches" }
+            MainActor.assumeIsolated { self?.show(r.matchFound ? "" : nil) }
         }
+    }
+
+    // MARK: Match count (private WebKit API: the public find reports only found or not)
+
+    private static let noMatches = "no matches"
+    private static let countLimit: UInt = 1000
+
+    private static func privateFind(_ wv: WKWebView) -> ((String, UInt, UInt) -> Void)? {
+        let find = NSSelectorFromString("_findString:options:maxCount:")
+        guard wv.responds(to: find), wv.responds(to: NSSelectorFromString("_setFindDelegate:")) else { return nil }
+        typealias Find = @convention(c) (AnyObject, Selector, NSString, UInt, UInt) -> Void
+        let call = unsafeBitCast(wv.method(for: find), to: Find.self)
+        return { call(wv, find, $0 as NSString, $1, $2) }
+    }
+
+    /// Nil: nothing found.
+    private func show(_ text: String?) {
+        result.stringValue = text ?? Self.noMatches
+        result.textColor = text == nil ? owner.style.danger : owner.style.secondary
+        needsLayout = true
+    }
+
+    @objc(_webView:didFindMatches:forString:withMatchIndex:)
+    func webView(_ webView: WKWebView, didFindMatches matches: UInt, for string: String, withMatchIndex index: Int) {
+        guard webView === owner.active?.webView, string == query else { return }
+        // Past the limit WebKit reports a count of -1 and no index.
+        let known = matches > 0 && matches <= Self.countLimit
+        show(!known ? "\(Self.countLimit)+ matches" : index >= 0 ? "\(index + 1) of \(matches)" : "\(matches) matches")
+    }
+
+    @objc(_webView:didFailToFindString:)
+    func webView(_ webView: WKWebView, didFailToFind string: String) {
+        if webView === owner.active?.webView, string == query { show(nil) }
+    }
+
+    func clearHighlights(in wv: WKWebView) {
+        let hide = NSSelectorFromString("_hideFindUI")
+        if wv.responds(to: hide) { wv.perform(hide) }
     }
 }
 
@@ -483,6 +543,12 @@ final class SitePanel: NSPanel, NSWindowDelegate {
                 guard let self, let e = engines.first(where: { $0.name == name }) else { return }
                 self.owner.handoffActive(engine: e)
                 self.close()
+            }
+        }
+        if let apps = o?.apps, !apps.isEmpty {
+            let list = apps.sorted { $0.key < $1.key }.map { "\($0.key) \($0.value ? "allow" : "block")" }
+            addButtonRow("app links: " + list.joined(separator: " · "), button: "reset") { [weak self] in
+                self?.change(reload: false) { o, _ in o.apps = nil }
             }
         }
         if p.camera != nil || p.microphone != nil {

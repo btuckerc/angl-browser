@@ -45,17 +45,7 @@ final class Downloads: NSObject, WKDownloadDelegate {
 
     func download(_ download: WKDownload, decideDestinationUsing response: URLResponse,
                   suggestedFilename: String) async -> URL? {
-        let dir = folder()
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let clean = suggestedFilename.replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: ":", with: "_")
-        let name = clean.isEmpty ? "download" : clean
-        var dest = dir.appendingPathComponent(name)
-        let stem = (name as NSString).deletingPathExtension, ext = (name as NSString).pathExtension
-        var n = 2
-        while FileManager.default.fileExists(atPath: dest.path) {
-            dest = dir.appendingPathComponent(ext.isEmpty ? "\(stem) \(n)" : "\(stem) \(n).\(ext)")
-            n += 1
-        }
+        let dest = destination(for: suggestedFilename)
         let id = UUID().uuidString
         items.insert(DownloadItem(id: id, filename: dest.lastPathComponent,
                                   url: download.originalRequest?.url?.absoluteString ?? "",
@@ -67,6 +57,35 @@ final class Downloads: NSObject, WKDownloadDelegate {
         }
         live[ObjectIdentifier(download)] = (id, download, observer)
         changed(force: true)
+        return dest
+    }
+
+    /// Data WebKit already holds (a PDF saved from its viewer), logged like any download.
+    func save(_ data: Data, suggestedFilename: String, from url: URL) {
+        let dest = destination(for: suggestedFilename)
+        let saved = (try? data.write(to: dest, options: .atomic)) != nil
+        let item = DownloadItem(id: UUID().uuidString, filename: dest.lastPathComponent, url: url.absoluteString, path: dest.path,
+                                received: Int64(data.count), total: Int64(data.count), state: saved ? .done : .failed, date: Date())
+        items.insert(item, at: 0)
+        lastFinishedID = item.id
+        changed(force: true)
+        let w = Browser.shared.frontWindow
+        w?.toast(saved ? "saved \(item.filename)" : "couldn't save \(item.filename)", color: { saved ? $0.ok : $0.danger })
+    }
+
+    /// A free path in the downloads folder.
+    private func destination(for suggestedFilename: String) -> URL {
+        let dir = folder()
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let clean = suggestedFilename.replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: ":", with: "_")
+        let name = clean.isEmpty ? "download" : clean
+        var dest = dir.appendingPathComponent(name)
+        let stem = (name as NSString).deletingPathExtension, ext = (name as NSString).pathExtension
+        var n = 2
+        while FileManager.default.fileExists(atPath: dest.path) {
+            dest = dir.appendingPathComponent(ext.isEmpty ? "\(stem) \(n)" : "\(stem) \(n).\(ext)")
+            n += 1
+        }
         return dest
     }
 

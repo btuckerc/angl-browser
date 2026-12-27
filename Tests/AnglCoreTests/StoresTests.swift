@@ -152,6 +152,31 @@ final class StoresTests: XCTestCase {
         XCTAssertEqual(store.recovery(id: older.id), older)
     }
 
+    func testClosedFolderComesBackWithItsTabs() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".sqlite")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let store = try HistoryStore(url: url)
+        let tree = TabTree(), folder = TabNode(kind: .folder, title: "Trip")
+        tree.insert(folder)
+        tree.insert(TabNode.tab(URL(string: "https://a.test/")!, title: "A"), under: folder)
+        tree.insert(TabNode.tab(URL(string: "https://b.test/")!, title: "B"), under: folder)
+        try store.addRecovery(RecoveryRecord(saved: SavedNode(folder), workspaceID: UUID(), parentID: nil, index: 0, reason: .closed))
+        tree.removeSubtree(folder)
+        let back = try XCTUnwrap(store.latestClosedRecovery()).saved.makeNode(into: tree, under: nil)
+        XCTAssertTrue(back.isFolder)
+        XCTAssertEqual(tree.allTabs.map(\.title), ["A", "B"])
+    }
+
+    func testAppLinkChoicesSurviveAndOlderSitesFilesStillLoad() throws {
+        let old = try JSONDecoder().decode(SiteStore.self, from: Data(#"{"sites":{"a.test":{"zoom":1.5}}}"#.utf8))
+        XCTAssertNil(old.sites["a.test"]?.apps)
+        var store = old
+        store.update(URL(string: "https://a.test/")!) { $0.apps = ["zoommtg": true, "slack": false] }
+        let back = try JSONDecoder().decode(SiteStore.self, from: JSONEncoder().encode(store))
+        XCTAssertEqual(back.sites["a.test"]?.apps, ["zoommtg": true, "slack": false])
+        XCTAssertEqual(back.sites["a.test"]?.zoom, 1.5)
+    }
+
     func testSnapshotListReflectsReplacementAndDeletion() throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: dir) }

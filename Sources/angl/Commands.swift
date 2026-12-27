@@ -1,5 +1,6 @@
 import AnglCore
 import AppKit
+import UniformTypeIdentifiers
 
 /// Every action angl offers: menu items, key chords (rebindable in keys.json) and palette entries
 /// share this one table.
@@ -146,7 +147,14 @@ enum Commands {
                 (w ?? Browser.shared.newWindow()).newTab()
             },
             Command("window.new", "New Window", .file, "cmd+n", needsWindow: false) { _ in Browser.shared.newWindow() },
-            Command("tab.reopen", "Reopen Closed Tab", .file, "cmd+shift+t") { $0?.reopenClosed() },
+            Command("tab.reopen", "Reopen Closed Tab or Window", .file, "cmd+shift+t", needsWindow: false) { Browser.shared.reopenClosed(in: $0) },
+            Command("file.open", "Open File…", .file, "cmd+o", needsWindow: false) { _ in
+                let panel = NSOpenPanel()
+                panel.allowsMultipleSelection = true
+                panel.allowedContentTypes = [.html, .webArchive, .pdf, .image, .svg, .plainText, .json, .xml, .movie, .audio]
+                guard panel.runModal() == .OK else { return }
+                Browser.shared.open(urls: panel.urls)
+            },
             Command("nav.location", "Open Location…", .file, "cmd+l") { $0?.focusURLField() },
             Command("palette", "Command Palette…", .file, "cmd+k") { $0?.openPalette() },
             Command("tab.close", "Close Tab", .file, "cmd+w") { $0?.closeActive(subtree: false) },
@@ -159,11 +167,7 @@ enum Commands {
                 }
             },
             Command("bookmark.add", "Bookmark Page", .file, "cmd+d") { $0?.bookmarkActive() },
-            Command("page.print", "Print…", .file, "cmd+p") { w in
-                guard let window = w?.window, let page = w?.active?.webView else { return }
-                let operation = page.printOperation(with: .shared)
-                operation.runModal(for: window, delegate: nil, didRun: nil, contextInfo: nil)
-            },
+            Command("page.print", "Print…", .file, "cmd+p") { $0?.printActive() },
             Command("import.safari", "Import Safari Bookmarks", .file, needsWindow: false) { w in runImport("safari", w) },
             Command("import.chrome", "Import Chrome Bookmarks and History", .file, needsWindow: false) { w in runImport("chrome", w) },
             Command("import.html", "Import Bookmarks File…", .file, needsWindow: false) { w in runImport("html", w) },
@@ -174,6 +178,7 @@ enum Commands {
             Command("page.copyMarkdown", "Copy Page as Markdown", .edit) { $0?.copyPageMarkdown() },
             Command("find.next", "Find Next", .edit, "cmd+g") { $0?.findNext(backwards: false) },
             Command("find.prev", "Find Previous", .edit, "cmd+shift+g") { $0?.findNext(backwards: true) },
+            Command("find.selection", "Use Selection for Find", .edit, "cmd+e") { $0?.findSelection() },
             Command("nav.copyURL", "Copy Clean URL", .edit, "cmd+shift+c") { $0?.copyCleanURL() },
 
             Command("view.sidebar", "Toggle Sidebar", .view, "cmd+s") { $0?.toggleSidebar() },
@@ -485,9 +490,8 @@ final class CommandRouter: NSObject, NSMenuItemValidation {
         switch id {
         case "nav.back": return w?.active?.webView?.canGoBack ?? false
         case "nav.forward": return w?.active?.webView?.canGoForward ?? false
-        case "find.next", "find.prev": return w?.findVisible ?? false
-        case "tab.reopen": return w?.canReopen ?? false
-        case "page.print", "page.headings": return w?.active?.webView != nil
+        case "tab.reopen": return Browser.shared?.canReopen ?? false
+        case "find.next", "find.prev", "find.selection", "page.print", "page.headings": return w?.active?.webView != nil
         case "page.reader", "page.copyMarkdown": return w?.readablePage != nil
         case "tab.share":
             let shared = w?.active.map(AgentShare.shared.isSharing) ?? false

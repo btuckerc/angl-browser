@@ -73,6 +73,7 @@ enum PageCommands {
         case "recovery.clear":
             let reason = RecoveryReason(rawValue: args["reason"] as? String ?? "") ?? .archived
             b.history?.clearRecovery(reason: reason)
+            if reason == .closed { b.forgetClosedWindows() }
             return [:]
 
         case "downloads.list":

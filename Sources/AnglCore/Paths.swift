@@ -29,6 +29,7 @@ public struct Paths: Sendable {
     public var cssDir: URL { configDir.appendingPathComponent("css", isDirectory: true) }
 
     public var sessionFile: URL { stateDir.appendingPathComponent("session.json") }
+    public var closedWindowsFile: URL { stateDir.appendingPathComponent("closed-windows.json") }
     public var workspacesFile: URL { stateDir.appendingPathComponent("workspaces.json") }
     public var sitesFile: URL { stateDir.appendingPathComponent("sites.json") }
     public var bookmarksFile: URL { stateDir.appendingPathComponent("bookmarks.json") }

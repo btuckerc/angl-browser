@@ -112,6 +112,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard let b = Browser.shared else { return .terminateNow }
+        let downloads = b.downloads.active
+        if !downloads.isEmpty {
+            let alert = NSAlert()
+            alert.messageText = downloads.count == 1 ? "Quit and stop downloading \(downloads[0].filename)?"
+                : "Quit and stop \(downloads.count) downloads?"
+            alert.informativeText = "Unfinished downloads start over next time."
+            alert.addButton(withTitle: "Quit")
+            alert.addButton(withTitle: "Cancel")
+            guard alert.runModal() == .alertFirstButtonReturn else { return .terminateCancel }
+        }
         b.willTerminate()
         let wipe = b.workspaces.containers.filter(\.clearOnQuit)
         let privacy = b.settings.privacy

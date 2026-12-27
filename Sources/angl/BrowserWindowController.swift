@@ -60,7 +60,6 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
     var workspace: Workspace { browser.workspaces.workspace(workspaceID) ?? browser.workspaces.workspaces[0] }
     var tree: TabTree { treeFor(workspaceID) }
     var findVisible: Bool { !findBar.isHidden }
-    var canReopen: Bool { browser.history?.recovery(reason: .closed, limit: 1).isEmpty == false }
 
     init(browser: Browser, saved: SavedWindow?) {
         self.browser = browser
@@ -252,6 +251,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         if t.isPinned(parent.node) { t.insert(node) } else { t.insert(node, under: parent.node) }
         parent.node.collapsed = false
         let child = tab(node)
+        if activate { child.opener = parent.node.id }
         if let configuration {
             child.makeWebView(configuration: configuration)
         } else if let url, !activate {
@@ -275,6 +275,8 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         let previous = active
         if let previous, previous !== t { Passwords.shared.pageHidden(in: previous) }
         previous?.node.lastActive = Date()
+        // Looking at another tab ends "back to where this came from", except for a page it opened itself.
+        if let previous, previous !== t, t.opener != previous.node.id { previous.opener = nil }
         stampSplitPanes(in: workspaceID)
         if browser.settings.tabs.splitView, var split = splits[workspaceID], t.node.id != split.first, t.node.id != split.second {
             if split.focused == split.first { split.first = t.node.id } else { split.second = t.node.id }
@@ -301,7 +303,11 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         if previous !== t, navBar.editing, !navBar.typed, let wv = t.webView { window?.makeFirstResponder(wv) }
         if expanded || splits[workspaceID] != nil { sidebar.reload() } else { sidebar.activeChanged(from: previous?.node) }
         sitePanel?.close()
-        if !findBar.isHidden { findBar.isHidden = true; root.needsLayout = true }
+        if !findBar.isHidden {
+            if let wv = previous?.webView { findBar.clearHighlights(in: wv) }
+            findBar.isHidden = true
+            root.needsLayout = true
+        }
         browser.markSessionDirty()
     }
 
@@ -393,7 +399,10 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         splitDivider.isHidden = split == nil
         layoutContentPanes()
         // Hand the keyboard over unless something else (sidebar, find bar) holds it; a hidden docked field doesn't count.
-        let free = window?.firstResponder === window || window?.firstResponder == nil || (blank.isHidden && blank.holdsKeyboard)
+        // Nor does the split's other pane: the keyboard follows the focused one.
+        let holder = window?.firstResponder as? NSView
+        let otherPane = holder.map { v in content.subviews.contains { $0 is AnglWebView && $0 !== active?.webView && v.isDescendant(of: $0) } } ?? false
+        let free = window?.firstResponder === window || window?.firstResponder == nil || (blank.isHidden && blank.holdsKeyboard) || otherPane
         if free { if let wv = active?.webView { window?.makeFirstResponder(wv) } else { blank.takeKeyboard() } }
         // An already loaded tab won't emit a new navigation event on activation.
         if !paletteMode { navBar.update() }
@@ -434,7 +443,8 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         let closing = Set((subtree ? t.node.subtree : [t.node]).map(\.id))
         // Closing one split pane leaves the other pane as the active tab.
         let partner = splits[ws].flatMap { s in [s.first, s.second].first { !closing.contains($0) && closing.contains(s.first == $0 ? s.second : s.first) } }
-        let next = wasActive ? (partner.flatMap(tr.node) ?? tr.successor(of: t.node, closingSubtree: subtree)) : nil
+        let opener = t.opener.flatMap(tr.node).flatMap { closing.contains($0.id) ? nil : $0 }
+        let next = wasActive ? (partner.flatMap(tr.node) ?? opener ?? tr.successor(of: t.node, closingSubtree: subtree)) : nil
         collapseSplit(containing: closing, workspace: ws)
         t.captureState()
         let parent = t.node.parent
@@ -459,7 +469,11 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
     }
 
     func closeActive(subtree: Bool) {
-        if let a = active { close(a, subtree: subtree) }
+        if let a = active {
+            // A page with unsaved work asks first; its answer comes back as webViewDidClose.
+            if !subtree, !a.mayCloseNow() { return }
+            close(a, subtree: subtree)
+        }
         // ⌘W with no page left in any Space (uncommitted blank tabs don't count): close the window.
         if browser.settings.tabs.closeWindowWithLastTab, trees.values.allSatisfy({ $0.allTabs.allSatisfy { $0.url == nil } }) {
             window?.performClose(nil)
@@ -469,9 +483,17 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
     func close(node: TabNode, subtree: Bool) {
         if node.isFolder {
             let tr = tree
-            for n in (subtree ? node.subtree : [node]) where !n.isFolder { tabs.removeValue(forKey: n.id)?.unload() }
             let activeGone = active.map { a in subtree && node.isAncestor(of: a.node) } ?? false
             let next = activeGone ? tr.successor(of: node, closingSubtree: true) : nil
+            // The folder and its tabs come back as one (⌘⇧T); a folder that only dissolves loses nothing.
+            if subtree, node.subtree.contains(where: { $0.url != nil }) {
+                for n in node.subtree { tabs[n.id]?.captureState() }
+                let parent = node.parent
+                try? browser.history?.addRecovery(RecoveryRecord(
+                    saved: SavedNode(node), workspaceID: workspaceID, parentID: parent === tr.root ? nil : parent?.id,
+                    index: parent?.children.firstIndex { $0 === node } ?? 0, reason: .closed))
+            }
+            for n in (subtree ? node.subtree : [node]) where !n.isFolder { tabs.removeValue(forKey: n.id)?.unload() }
             subtree ? _ = tr.removeSubtree(node) : tr.ungroup(node)
             if activeGone {
                 active = nil
@@ -485,11 +507,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         }
     }
 
-    func reopenClosed() {
-        guard let record = browser.history?.latestClosedRecovery() else { return }
-        guard restore(record) else { return }
-        _ = browser.history?.deleteRecovery(id: record.id)
-    }
+    @discardableResult
     func restore(_ record: RecoveryRecord) -> Bool {
         let ws = browser.workspaces.workspace(record.workspaceID)?.id ?? workspaceID
         let tr = treeFor(ws)
@@ -504,7 +522,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         saved.resolveIDCollisions(used: &used)
         let parent = record.parentID.flatMap { tr.node($0) }.flatMap { tr.isPinned($0) ? nil : $0 }
         let restored = saved.makeNode(into: tr, under: parent, at: record.index)
-        activate(tab(restored))
+        if let first = restored.subtree.first(where: { !$0.isFolder }) { activate(tab(first)) }
         sidebar.reload()
         browser.markSessionDirty()
         return true
@@ -989,21 +1007,40 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         findBar.focus()
     }
 
+    /// ⌘E: the page's selection becomes the search, ready for ⌘G.
+    func findSelection() {
+        guard let wv = active?.webView else { return }
+        wv.evaluateJavaScript("String(getSelection() ?? '')", in: nil, in: InjectedScripts.world) { [weak self] r in
+            guard let self, let text = (try? r.get()) as? String,
+                  !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+            findBar.query = text
+            toast("finding “\(text.prefix(40))” with \(Commands.chord("find.next")?.label ?? "Find Next")", color: { $0.secondary })
+        }
+    }
+
+    func printActive() {
+        guard let window, window.attachedSheet == nil, let page = active?.webView else { return }
+        let operation = page.printOperation(with: .shared)
+        operation.runModal(for: window, delegate: nil, didRun: nil, contextInfo: nil)
+    }
+
     func hideFind() {
+        if let wv = active?.webView { findBar.clearHighlights(in: wv) }
         findBar.isHidden = true
         root.needsLayout = true
         focusContent()
     }
 
     func findNext(backwards: Bool) {
-        if findBar.isHidden { showFind() } else { findBar.find(backwards: backwards) }
+        if findBar.query.isEmpty { showFind() } else { findBar.find(backwards: backwards) }
     }
 
     func bookmarkActive() {
         guard let t = active, let url = t.url else { return }
         var store = browser.bookmarks
-        if store.flattened().contains(where: { $0.url == url.absoluteString }) {
-            toast("already bookmarked", color: { $0.muted })
+        // ⌘D on a saved page edits its bookmark.
+        if let saved = store.flattened().first(where: { $0.url == url.absoluteString }) {
+            BookmarkMenu.edit(saved, self)
             return
         }
         store.add(Bookmark(title: t.displayTitle, url: url.absoluteString), toFolderNamed: "Bookmarks")
@@ -1344,10 +1381,14 @@ extension BrowserWindowController {
         endPageFullscreen(of: nil, tellPage: false)
         sitePanel?.close()
         navBar.closeSuggestions()
+        browser.windowClosed(saved())
         for (_, t) in tabs { t.unload() }
         tabs.removeAll()
         notes.forEach(NotificationCenter.default.removeObserver)
         browser.unregister(self)
+        // AppKit lays out a closing window, and its views run queued work, after this returns; they all
+        // reach back here unowned. Outlive that, then take the views out so nothing calls again.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { self.window?.contentView = nil }
     }
 }
 

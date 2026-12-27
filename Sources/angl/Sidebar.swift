@@ -473,6 +473,8 @@ final class SidebarView: MaterialView, NSOutlineViewDataSource, NSOutlineViewDel
         if flags.contains(.command) || flags.contains(.shift) { return } // building a selection
         if n.isFolder { return }
         owner.activate(owner.tab(n))
+        // The click is about reading that page: Space and the arrows belong to it (⇧⌘E for the tree).
+        owner.focusContent()
     }
 
     @objc private func rowDoubleClicked() {
@@ -1307,7 +1309,7 @@ enum BookmarkMenu {
     }
 
     /// Title and address in one sheet; an empty or unparsable address keeps the old one.
-    private static func edit(_ bookmark: Bookmark, _ w: BrowserWindowController) {
+    static func edit(_ bookmark: Bookmark, _ w: BrowserWindowController) {
         guard let window = w.window else { return }
         let title = NSTextField(frame: NSRect(x: 0, y: 30, width: 360, height: 22))
         let address = NSTextField(frame: NSRect(x: 0, y: 0, width: 360, height: 22))
