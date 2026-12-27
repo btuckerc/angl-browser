@@ -27,15 +27,14 @@ def verify(name, data, raw):
 
 
 def refresh(tmp):
-    compiler = Path.home() / ".local/opt/blood-0.0.23/blood"
+    compiler = Path.home() / ".local/opt/blood-0.0.24/blood"
     binary = tmp / "pack-bin"
     subprocess.run([compiler, "--db", tmp / "db", "build", "--release", "--opt", "z", "-o", binary],
                    cwd=ROOT / "scripts/pack", env=dict(os.environ, BLOOD_TOOLCHAIN="local"), check=True)
     PACKS.mkdir(exist_ok=True)
     for name in NAMES:
         raw = (INPUT / name).read_bytes()
-        body = subprocess.check_output([binary], input=raw)
-        data = struct.pack("<I", len(raw)) + b"\x78\xda" + body + struct.pack(">I", zlib.adler32(raw))
+        data = struct.pack("<I", len(raw)) + subprocess.check_output([binary], input=raw)
         verify(name, data, raw)
         (PACKS / (name + ".blood")).write_bytes(data)
 

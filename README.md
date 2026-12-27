@@ -52,8 +52,8 @@ This signs the app locally in `build/` and leaves your installed copy untouched.
 
 Edit the vendored inputs in `Resources/web/inject` and retain their licenses and notices.
 The checkout uses plain JavaScript. For changes to `adguard-scriptlets.js` or
-`darkreader.js`, run `scripts/injection-packs.py --refresh` on nous with Blood 0.0.23
-at `~/.local/opt/blood-0.0.23/blood`. Commit the updated inputs and the corresponding
+`darkreader.js`, run `scripts/injection-packs.py --refresh` on nous with Blood 0.0.24
+at `~/.local/opt/blood-0.0.24/blood`. Commit the updated inputs and the corresponding
 outputs under `packaging/inject`. Refresh uses a temporary compiler database.
 
 Ordinary builds use Python 3 and the checked-in packs. Before signing, the bundle
