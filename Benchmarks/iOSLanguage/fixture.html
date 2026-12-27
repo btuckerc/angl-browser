@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Loading</title>
+<style>
+body {margin:0;font:14px system-ui}
+main {display:grid;grid-template-columns:repeat(3,1fr);gap:4px}
+article {padding:8px;border-radius:6px;background:#e9edf7}
+.hot {background:#bdfadb}
+</style>
+<main></main>
+<script>
+const root = document.querySelector('main');
+const page = location.pathname.substring(1);
+const fragment = document.createDocumentFragment();
+for (let i = 0; i < 600; i++) {
+  const card = document.createElement('article');
+  card.textContent = page + ' ' + i;
+  fragment.appendChild(card);
+}
+root.appendChild(fragment);
+requestAnimationFrame(() => {
+  for (let i = 0; i < 600; i += 3) root.children[i].classList.toggle('hot');
+  const height = root.offsetHeight;
+  requestAnimationFrame(() => {
+    if (!document.hidden && height > 0 && root.childElementCount === 600 &&
+        root.querySelectorAll('.hot').length === 200)
+      document.title = [page, innerWidth, innerHeight, devicePixelRatio, height].join('|');
+  });
+});
+</script>

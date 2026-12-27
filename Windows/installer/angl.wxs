@@ -1,0 +1,113 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="angl" Manufacturer="Tucker Craig" Version="$(Version)" Language="1033"
+           UpgradeCode="97461AB8-9761-4528-9C4E-0261BE203172" Scope="perUser" InstallerVersion="500">
+    <MajorUpgrade Schedule="afterInstallInitialize" AllowSameVersionUpgrades="yes"
+                  DowngradeErrorMessage="A newer version of angl is already installed." />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+    <Icon Id="angl.ico" SourceFile="..\angl.ico" />
+    <Property Id="ARPPRODUCTICON" Value="angl.ico" />
+    <Property Id="ARPNOMODIFY" Value="1" />
+
+    <!-- Microsoft publishes separate machine and per-user Runtime registrations.
+         Never require the Runtime just to repair or remove an existing install. -->
+    <?define EdgeClients = "Software\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}" ?>
+    <Property Id="WEBVIEWMACHINE">
+      <RegistrySearch Id="MachineRuntime" Root="HKLM" Key="$(EdgeClients)" Name="pv" Type="raw" Bitness="always32" />
+    </Property>
+    <Property Id="WEBVIEWUSER">
+      <RegistrySearch Id="UserRuntime" Root="HKCU" Key="$(EdgeClients)" Name="pv" Type="raw" Bitness="always32" />
+    </Property>
+    <Launch Condition='Installed OR (WEBVIEWMACHINE AND WEBVIEWMACHINE &lt;&gt; "0.0.0.0") OR (WEBVIEWUSER AND WEBVIEWUSER &lt;&gt; "0.0.0.0")'
+            Message="Please install the Microsoft Edge WebView2 Evergreen Runtime from https://developer.microsoft.com/microsoft-edge/webview2/ and run setup again." />
+
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="INSTALLFOLDER" Name="angl Browser" />
+    </StandardDirectory>
+    <StandardDirectory Id="ProgramMenuFolder" />
+    <Feature Id="Browser" Title="angl" Level="1">
+      <Component Id="Application" Directory="INSTALLFOLDER" Guid="ECC0AFE9-254C-46BF-BA7C-314A4D1F07FE">
+        <File Id="AnglExe" Source="$(Payload)\angl.exe" />
+        <Shortcut Id="LaunchAngl" Directory="ProgramMenuFolder" Name="angl" Target="[#AnglExe]"
+                  Description="Browse the web with angl" WorkingDirectory="INSTALLFOLDER" />
+        <RemoveFolder Id="RemoveAngl" On="uninstall" />
+        <!-- Advertise only HTTP and HTTPS. Windows and the user own the defaults. -->
+        <?define Client = "Software\Clients\StartMenuInternet\angl" ?>
+        <?define Web = "Software\Classes\Angl.WebURL" ?>
+        <RegistryValue Root="HKCU" Key="Software\RegisteredApplications" Name="angl"
+                       Type="string" Value="$(Client)\Capabilities" KeyPath="yes" />
+        <RegistryKey Root="HKCU" Key="$(Client)">
+          <RegistryValue Type="string" Value="angl" />
+          <RegistryValue Key="DefaultIcon" Type="string" Value="&quot;[#AnglExe]&quot;,0" />
+          <RegistryValue Key="shell\open\command" Type="string" Value="&quot;[#AnglExe]&quot;" />
+          <RegistryKey Key="Capabilities">
+            <RegistryValue Name="ApplicationName" Type="string" Value="angl" />
+            <RegistryValue Name="ApplicationIcon" Type="string" Value="&quot;[#AnglExe]&quot;,0" />
+            <RegistryValue Name="ApplicationDescription" Type="string" Value="Browse the web with tree tabs and Spaces." />
+            <RegistryValue Key="Startmenu" Name="StartMenuInternet" Type="string" Value="angl" />
+            <RegistryValue Key="URLAssociations" Name="http" Type="string" Value="Angl.WebURL" />
+            <RegistryValue Key="URLAssociations" Name="https" Type="string" Value="Angl.WebURL" />
+          </RegistryKey>
+        </RegistryKey>
+        <RegistryKey Root="HKCU" Key="$(Web)">
+          <RegistryValue Type="string" Value="angl web link" />
+          <RegistryValue Name="URL Protocol" Type="string" Value="" />
+          <RegistryValue Key="DefaultIcon" Type="string" Value="&quot;[#AnglExe]&quot;,0" />
+          <RegistryValue Key="shell\open\command" Type="string" Value="&quot;[#AnglExe]&quot; &quot;%1&quot;" />
+        </RegistryKey>
+      </Component>
+      <Component Id="Documentation" Directory="INSTALLFOLDER" Guid="8DA228BA-0AD6-4B58-BC30-8512E4834E8C">
+        <File Source="$(Payload)\LICENSE" />
+        <File Source="$(Payload)\README.md" />
+        <File Source="$(Payload)\WebView2-LICENSE.txt" />
+        <File Source="$(Payload)\WebView2-NOTICE.txt" />
+        <RegistryValue Root="HKCU" Key="Software\angl\Setup" Name="Documentation" Type="string"
+                       Value="[ProductVersion]" KeyPath="yes" />
+      </Component>
+    </Feature>
+
+    <!-- A single confirmation. Windows Installer handles progress, repair,
+         rollback and removal with standard dialogs and no custom actions. -->
+    <Binary Id="AnglMark" SourceFile="..\angl.ico" />
+    <Property Id="DefaultUIFont" Value="WixUI_Font_Normal" />
+    <Property Id="WIXUI_EXITDIALOGOPTIONALTEXT" Value="Open angl from Start. To use it for web links, choose angl in Settings &gt; Apps &gt; Default apps." />
+    <UIRef Id="WixUI_Common" />
+    <UI>
+      <TextStyle Id="WixUI_Font_Normal" FaceName="Segoe UI" Size="9" />
+      <TextStyle Id="WixUI_Font_Bigger" FaceName="Segoe UI" Size="12" />
+      <TextStyle Id="WixUI_Font_Title" FaceName="Segoe UI" Size="10" Bold="yes" />
+      <Dialog Id="InstallAngl" Width="330" Height="165" Title="angl Setup">
+        <Control Id="Install" Type="PushButton" X="193" Y="134" Width="57" Height="20" Default="yes" Text="&amp;Install">
+          <Publish Event="EndDialog" Value="Return" />
+        </Control>
+        <Control Id="Cancel" Type="PushButton" X="258" Y="134" Width="57" Height="20" Cancel="yes" Text="Cancel">
+          <Publish Event="EndDialog" Value="Exit" />
+        </Control>
+        <Control Id="Mark" Type="Icon" X="18" Y="14" Width="32" Height="32" IconSize="48" Text="AnglMark" />
+        <Control Id="Title" Type="Text" X="63" Y="16" Width="252" Height="18" Text="{\WixUI_Font_Bigger}Install angl [ProductVersion]" />
+        <Control Id="Description" Type="Text" X="63" Y="42" Width="249" Height="36"
+                 Text="Setup will install angl for your Windows account and add a shortcut to Start." />
+        <Control Id="Defaults" Type="Text" X="63" Y="82" Width="249" Height="36"
+                 Text="Your current default browser stays selected. You can choose angl later in Windows Settings." />
+        <Control Id="Divider" Type="Line" X="0" Y="123" Width="330" Height="0" />
+      </Dialog>
+      <DialogRef Id="ErrorDlg" />
+      <DialogRef Id="FatalError" />
+      <DialogRef Id="FilesInUse" />
+      <DialogRef Id="MsiRMFilesInUse" />
+      <DialogRef Id="PrepareDlg" />
+      <DialogRef Id="ProgressDlg" />
+      <DialogRef Id="ResumeDlg" />
+      <DialogRef Id="UserExit" />
+      <Publish Dialog="MaintenanceWelcomeDlg" Control="Next" Event="NewDialog" Value="MaintenanceTypeDlg" />
+      <Publish Dialog="MaintenanceTypeDlg" Control="RepairButton" Event="NewDialog" Value="VerifyReadyDlg" />
+      <Publish Dialog="MaintenanceTypeDlg" Control="RemoveButton" Event="NewDialog" Value="VerifyReadyDlg" />
+      <Publish Dialog="MaintenanceTypeDlg" Control="Back" Event="NewDialog" Value="MaintenanceWelcomeDlg" />
+      <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="MaintenanceTypeDlg" />
+      <Publish Dialog="ExitDialog" Control="Finish" Event="EndDialog" Value="Return" />
+      <InstallUISequence>
+        <Show Dialog="InstallAngl" Before="ProgressDlg" Condition="NOT Installed AND NOT RESUME" />
+      </InstallUISequence>
+    </UI>
+  </Package>
+</Wix>

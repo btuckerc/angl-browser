@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# Mirror only the iOS project and its shared inputs into an isolated build directory.
+# Usage: iOS/scripts/mini [-d ios-NAME] 'iOS/scripts/build.sh sim'
+set -euo pipefail
+root=$(cd "$(dirname "$0")/../.." && pwd)
+host=${MINI:-mini}
+name=ios-main
+if [[ ${1:-} == -d ]]; then
+  name=${2:-}
+  if (( $# >= 2 )); then shift 2; fi
+fi
+if [[ ! $name =~ ^ios-[a-zA-Z0-9_-]+$ ]] || (( $# == 0 )); then
+  echo "usage: $0 [-d ios-NAME] COMMAND" >&2
+  exit 64
+fi
+dir="Library/Caches/angl-build/$name"
+ssh "$host" mkdir -p "$dir"
+rsync -a --delete --exclude '*.xcodeproj/' --exclude 'build/' --exclude '.build/' --exclude '.swiftpm/' \
+  --include '/iOS/***' --include '/Sources/' --include '/Sources/AnglCore/***' \
+  --include '/packaging/' --include '/packaging/AppIcon.icon/***' \
+  --include '/Shared/' --include '/Shared/hosts.txt' \
+  --include '/LICENSE' --include '/VERSION' --exclude '*' \
+  "$root/" "$host:$dir/"
+# The validated build directory and command are supplied on nous.
+# shellcheck disable=SC2029
+ssh "$host" "cd '$dir' && export PATH=/opt/homebrew/bin:\$PATH && $*"

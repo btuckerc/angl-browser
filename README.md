@@ -35,6 +35,12 @@ On **macOS 15 or later**, [download the ZIP](https://github.com/btuckerc/angl-br
 
 The [user guide](docs/guide.md) covers Spaces, separate logins, passwords, site controls, keyboard shortcuts and [known limitations](docs/guide.md#limits).
 
+<p align="center">
+  <a href="Windows/README.md">Windows</a> ·
+  <a href="iOS/README.md">iPhone and iPad</a> ·
+  <a href="docs/ports.md">Engine choices and measurements</a>
+</p>
+
 ## Build from source
 
 Install Xcode 27 and [rustup](https://rustup.rs) for the Bitwarden bridge.

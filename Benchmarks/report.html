@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>angl browser measurements</title>
+<style>
+:root {
+  color-scheme: light dark;
+  --ink: var(--foreground, CanvasText);
+  --faded: var(--muted-foreground, color-mix(in srgb, CanvasText 69%, Canvas));
+  --rule: var(--border, color-mix(in srgb, CanvasText 17%, Canvas));
+  --rail: color-mix(in srgb, var(--ink) 7%, transparent);
+  --one: var(--chart-1, light-dark(#136b72, #65d1cd));
+  --two: var(--chart-2, light-dark(#835191, #cd9ef9));
+  --corner: var(--radius, 10px);
+}
+* {box-sizing: border-box}
+html,body {margin:0; color:var(--ink); font:14px/1.45 var(--font-sans, system-ui, sans-serif)}
+main {max-width:850px; margin:0 auto}
+nav {display:flex; gap:4px; flex-wrap:wrap; align-items:center; margin-bottom:10px}
+button {color:var(--faded); font:inherit; font-weight:550; background:none; cursor:pointer;
+        padding:6px 10px; border:1px solid transparent; border-radius:var(--corner)}
+button[aria-pressed=true] {background:var(--secondary, var(--rail)); border-color:var(--rule); color:var(--ink)}
+button:hover {color:var(--ink); border-color:var(--rule)}
+button:focus-visible, input:focus-visible {outline:2px solid var(--ring, var(--one)); outline-offset:2px}
+p {margin:0; font-size:13px; color:var(--faded)}
+#context {font-weight:530; color:var(--ink)}
+.controls, header {display:flex; flex-wrap:wrap; justify-content:space-between; align-items:baseline; gap:2px 8px}
+.controls {color:var(--faded); font-size:12px; margin:4px 0 8px}
+label {display:inline-flex; align-items:center; gap:5px; cursor:pointer; white-space:nowrap}
+input {accent-color:var(--one); margin:0}
+article {border-top:1px solid var(--rule); padding:10px 0}
+h2 {font-size:14px; font-weight:600; margin:0 0 3px; letter-spacing:-.01em}
+.hint {font-size:12px; color:var(--faded)}
+.row {display:grid; min-height:23px; gap:10px; grid-template-columns:124px 1fr 90px; align-items:center; font-size:13px}
+.row:first-of-type {--tone:var(--one)}
+.row:last-of-type {--tone:var(--two)}
+.track {position:relative; height:8px; background:var(--rail); border-radius:0 3px 3px 0}
+.bar {height:8px; width:var(--length); border-radius:0 3px 3px 0; background:var(--tone)}
+.dot {position:absolute; left:var(--x); width:5px; height:5px; margin:-2.5px; top:50%;
+      background:var(--ink); box-shadow:0 0 0 .6px var(--background, Canvas); border-radius:50%}
+.value {font-variant-numeric:tabular-nums; text-align:right; font-weight:600}
+footer {border-top:1px solid var(--rule); padding-top:10px}
+@media(max-width:480px) {
+  .row {grid-template-columns:106px 1fr 72px; font-size:12px; gap:6px}
+  nav {display:grid; grid-template-columns:1fr 1fr}
+  button {font-size:13px; padding:5px 3px}
+  header {display:block; margin-bottom:4px}
+  h2 {margin-bottom:0}
+  p {font-size:12px}
+}
+</style>
+</head>
+<body>
+<main>
+<nav aria-label="Comparison">
+  <button aria-pressed="true">Windows</button>
+  <button aria-pressed="false">iPhone &amp; iPad</button>
+  <button aria-pressed="false">C++ vs Rust</button>
+  <button aria-pressed="false">Swift vs Objective-C</button>
+</nav>
+<p id="context"></p>
+<div class="controls"><span>Median per test · Each scale starts at zero</span>
+<label><input type="checkbox" id="points"> Show trials</label></div>
+<div id="charts" aria-live="polite"></div>
+<footer><p id="note"></p></footer>
+<noscript>Enable JavaScript to compare trials, or read the benchmark summaries in the source directory.</noscript>
+</main>
+<script>
+const comparisons = /*MEASUREMENTS*/[];
+const buttons = Array.from(document.querySelectorAll("nav button"));
+const charts = document.getElementById("charts");
+const points = document.getElementById("points");
+function add(parent, tag, name, text) {
+    const element = document.createElement(tag);
+    if (name) element.className = name;
+    if (text != null) element.textContent = text;
+    parent.appendChild(element);
+    return element;
+}
+function show(tab) {
+    const test = comparisons[tab];
+    buttons.forEach((button, i) => button.setAttribute("aria-pressed", String(i === tab)));
+    document.getElementById("context").textContent = test.context;
+    document.getElementById("note").textContent = test.note;
+    charts.replaceChildren();
+    for (const row of test.rows) {
+        const article = add(charts, "article");
+        const head = add(article, "header");
+        const runs = row.data[0].values.length;
+        const better = row.unit ? "Lower" : "Higher";
+        add(head, "h2", "", row.name);
+        add(head, "span", "hint", better+" is better · "+runs+" pairs");
+        const limit = 1.035 * Math.max(...row.data.flatMap(s => points.checked ? s.values : [s.median]));
+        const format = value => value.toLocaleString("en-US", {
+            minimumFractionDigits:row.digits, maximumFractionDigits:row.digits
+        }) + (row.unit ? " "+row.unit : "");
+        row.data.forEach((sample, i) => {
+            const line = add(article, "div", "row");
+            add(line, "span", "name", test.labels[i]);
+            const rail = add(line, "div", "track");
+            rail.setAttribute("aria-hidden", "true");
+            const bar = add(rail, "div", "bar");
+            bar.style.setProperty("--length", 100 * sample.median / limit + "%");
+            if (points.checked) sample.values.forEach((value, j) => {
+                const dot = add(rail, "i", "dot");
+                dot.style.setProperty("--x", 100 * value / limit + "%");
+                dot.title = "Trial "+(j+1)+" · "+format(value);
+            });
+            add(line, "span", "value", format(sample.median));
+        });
+    }
+}
+buttons.forEach((button, index) => button.addEventListener("click", () => show(index)));
+points.addEventListener("change", () =>
+    show(buttons.findIndex(button => button.getAttribute("aria-pressed") === "true")));
+if (comparisons.length) show(0);
+</script>
+</body>
+</html>

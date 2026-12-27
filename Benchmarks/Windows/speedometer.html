@@ -1,0 +1,30 @@
+<script>
+// Keep the benchmark's own suites, scheduling and scoring intact. Start the
+// default run once the target viewport is stable and export its final result.
+addEventListener('load', async () => {
+  const endpoint = location.pathname.split('/').slice(0, -1).join('/') + '/';
+  const post = (kind, payload) => fetch(endpoint + kind, {method: 'POST', body: JSON.stringify(payload)});
+  const fail = error => post('failure', {error: String(error)});
+  try {
+    await post('size', {width: innerWidth, height: innerHeight});
+    await new Promise(resolve => setTimeout(resolve, 1000));
+    if (innerWidth !== 1024 || innerHeight !== 768 || devicePixelRatio !== 1 || document.hidden)
+      throw new Error('Invalid viewport ' + innerWidth + 'x' + innerHeight + ', ' + document.visibilityState);
+    const client = window.benchmarkClient;
+    const finish = client.didFinishLastIteration.bind(client);
+    let invalid = false;
+    for (const event of ['resize', 'visibilitychange']) addEventListener(event, () => invalid = true);
+    client.handleError = fail;
+    client.didFinishLastIteration = metrics => {
+      finish(metrics);
+      const scores = client._measuredValuesList.map(item => item.score);
+      if (invalid || client.suitesCount !== 20 || scores.length !== 10 || !scores.every(s => Number.isFinite(s) && s > 0))
+        return fail('Run interrupted or incomplete');
+      post('score', {scores, suites: client.suitesCount, width: innerWidth, height: innerHeight,
+        displayed: document.getElementById('result-number').textContent,
+        delta: document.getElementById('confidence-number').textContent});
+    };
+    client.start();
+  } catch (e) { fail(e); }
+});
+</script>

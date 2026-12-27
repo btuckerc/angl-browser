@@ -1,0 +1,98 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>angl · local rendering trial</title>
+<style>
+  * { box-sizing: border-box }
+  body { margin: 0; overflow: hidden; font: 14px "Segoe UI", sans-serif; background: #1b1d21; color: #eee }
+  main { width: 620px; height: 360px; overflow: hidden; padding: 12px }
+  header, article { display: flex; align-items: center; gap: 12px }
+  article { height: 32px; padding: 6px; border-bottom: 1px solid #343941 }
+  article.on { color: #55c3e8; padding-left: 22px; background: #25282e }
+  progress { flex: 1 }
+</style>
+<link rel="icon" href="data:,">
+<main>
+  <header><img width="40" height="40" src="tile.svg" alt="">angl / Workspaces</header>
+  <section></section>
+</main>
+<script>
+'use strict';
+const frame = () => new Promise(requestAnimationFrame);
+const rows = document.querySelector('section');
+rows.innerHTML = Array.from({length: 480}, (_, i) =>
+  '<article><b>Tab ' + i + '</b><progress max="100" value="' + i % 100 +
+  '"></progress><span>Saved</span></article>').join('');
+const records = [...rows.children];
+const send = (path, payload) => fetch(path, {method: 'POST', body: JSON.stringify(payload)});
+
+async function trial() {
+  const phase = '__PHASE__';
+  const navigation = performance.getEntriesByType('navigation')[0];
+  const initiallyVisible = document.visibilityState;
+  const watchdog = setTimeout(() => send('failure', {phase, initiallyVisible,
+    visible: document.visibilityState, width: innerWidth, height: innerHeight,
+    paints: performance.getEntriesByType('paint').map(p => p.name)}), 8000);
+  let changedVisibility = false;
+  document.addEventListener('visibilitychange', () => changedVisibility = true);
+  for (let i = 0; i < 90 && !performance.getEntriesByName('first-contentful-paint').length; ++i)
+    await frame();
+  const fcp = performance.getEntriesByName('first-contentful-paint')[0]?.startTime;
+  if (!fcp) throw new Error('First contentful paint unavailable');
+  const startWidth = innerWidth, startHeight = innerHeight;
+  await send('paint', {phase, fcp, startWidth, startHeight});
+  for (let i = 0; i < 180 && (innerWidth !== 784 || innerHeight !== 485); ++i)
+    await frame();
+  if (innerWidth !== 784 || innerHeight !== 485 || devicePixelRatio !== 1)
+    throw new Error('Unmatched viewport. Run at 100% display scaling.');
+  // A deterministic parse, search and ranking task, separate from DOM updates.
+  const source = JSON.stringify(Array.from({length: 1800}, (_, i) =>
+    ({id: i, title: 'Workspace ' + (i % 11) + ' / Page ' + i, visits: (113 * i) % 137})));
+  let digest = 0;
+  const begin = performance.now();
+  for (let n = 0; n < 30; ++n) {
+    const hits = JSON.parse(source).filter(row => row.title.includes(String(n % 10)))
+      .sort((a, b) => b.visits - a.visits || a.id - b.id);
+    digest += hits.length + hits[n].id;
+  }
+  const rankTime = performance.now() - begin;
+
+  // Warm up the initial layout. The same 620 x 360 surface is used by both apps.
+  for (let i = 0; i < 5; ++i) await frame();
+  const updates = [], intervals = [];
+  let check = 0, previous = await frame();
+  for (let n = 0; n < 60; ++n) {
+    const start = performance.now();
+    for (let i = n % 3; i < records.length; i += 3) {
+      const row = records[i];
+      row.classList.toggle('on');
+      row.lastElementChild.textContent = 'Updated ' + (i + n);
+      row.children[1].value = (i + n) % 100;
+    }
+    // Force style/layout into the measured interval, including off-screen rows.
+    check += rows.offsetHeight + records[n].lastElementChild.offsetLeft;
+    updates.push(performance.now() - start);
+    const now = await frame();
+    intervals.push(now - previous);
+    previous = now;
+  }
+  const tile = performance.getEntriesByType('resource').find(e => e.name.endsWith('/tile.svg'));
+  const result = {
+    rankTime, digest, startWidth, startHeight,
+    phase, fcp, domReady: navigation.domContentLoadedEventEnd,
+    requestStart: navigation.requestStart, tileTransfer: tile?.transferSize,
+    updates, intervals, check, initiallyVisible, changedVisibility,
+    width: innerWidth, height: innerHeight, scale: devicePixelRatio, ua: navigator.userAgent
+  };
+  // Probe acceleration only during the discarded warmup run.
+  if (__PROBE__ && phase === 'restart') {
+    const gl = document.createElement('canvas').getContext('webgl');
+    const info = gl?.getExtension('WEBGL_debug_renderer_info');
+    result.renderer = info ? gl.getParameter(info.UNMASKED_RENDERER_WEBGL) : 'unavailable';
+  }
+  clearTimeout(watchdog);
+  const response = await send('done', result);
+  if (!response.ok) throw new Error('Rejected trial');
+  if (phase === 'fresh') location.replace('warm');
+}
+addEventListener('load', () => trial().catch(e => send('failure', {message: String(e)})));
+</script>
