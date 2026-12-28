@@ -35,6 +35,14 @@ On **macOS 15 or later**, [download the ZIP](https://github.com/btuckerc/angl-br
 
 The [user guide](docs/guide.md) covers Spaces, separate logins, passwords, site controls, keyboard shortcuts and [known limitations](docs/guide.md#limits).
 
+## How do I keep work and personal logins separate?
+
+Open `angl://spaces` and choose a different **Container** for each login.
+A **Space** groups tabs and starts with the current Container, so making
+a second Space alone leaves you signed in. Containers keep cookies and
+site storage separate. For a single tab, change its Container in the
+site panel. See [Spaces and sidebar](docs/guide.md#spaces-and-sidebar).
+
 ## Build from source
 
 Install Xcode 27, [rustup](https://rustup.rs) for the Bitwarden bridge and [Blood](https://blood-lang.org) 0.0.24 for Reader.
